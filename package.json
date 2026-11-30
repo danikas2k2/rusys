@@ -104,7 +104,7 @@
         "zod": "^4.6.7"
     },
     "devDependencies": {
-        "@axe-core/playwright": "^4.14.0",
+        "@axe-core/playwright": "^4.14.1",
         "@catppuccin/palette": "^1.8.0",
         "@css-modules-kit/stylelint-plugin": "^1.4.2",
         "@csstools/postcss-relative-color-syntax": "^4.0.17",
