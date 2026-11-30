@@ -139,7 +139,7 @@ the action can apply the other submitted changes and report that the image was u
 ## Import and export
 
 ```mermaid
-flowchart LR
+flowchart TB
     DB[(products, variants, groups)] --> Data["data.json"]
     Files[(Image directory)] --> ImageFiles["images/ files"]
     Data --> Zip[ZIP archive]
@@ -171,7 +171,7 @@ The application includes `public/manifest.json`, generated PWA images, an offlin
 logic are in `src/components/app/ServiceWorker`.
 
 ```mermaid
-flowchart TD
+flowchart TB
     Request[GET request] --> Kind{Resource type}
     Kind -->|Public static asset| Public[Cache first]
     Public --> PublicHit{Cached?}

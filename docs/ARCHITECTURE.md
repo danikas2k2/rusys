@@ -71,14 +71,14 @@ flowchart TB
     App["src/app pages"] --> Shell["src/components/app"]
     Shell --> Features["src/features"]
     Features --> Components["src/components"]
+    Query --> Actions["src/server/actions"]
+    Features --> Actions
     Features --> Query["TanStack Query cache and hooks"]
-    Features --> Actions["src/server/actions"]
-    Query --> Actions
     Routes --> Handlers["src/server/api/v1"]
-    Actions --> Auth["src/server/auth"]
-    Handlers --> Auth
-    Actions --> Data["src/server/data"]
-    Handlers --> Data
+    Handlers --> Data["src/server/data"]
+    Handlers --> Auth["src/server/auth"]
+    Actions ---> Auth
+    Actions --> Data
     Data --> DB["src/server/db"]
     DB --> Mongo[(MongoDB)]
     Store --> Common["src/common"]
