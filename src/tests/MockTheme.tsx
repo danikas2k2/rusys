@@ -1,6 +1,6 @@
 import { MantineProvider, type MantineThemeOverride } from '@mantine/core';
 import { NextIntlClientProvider } from 'next-intl';
-import React from 'react';
+import type React from 'react';
 
 import { messagesForLocale } from '~/lib/messages';
 import { getTheme } from '~/styles/theme';

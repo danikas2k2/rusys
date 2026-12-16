@@ -5,7 +5,8 @@ import { DatesProvider } from '@mantine/dates';
 import { QueryClient } from '@tanstack/query-core';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { NextIntlClientProvider } from 'next-intl';
-import React, { StrictMode, useState } from 'react';
+import type React from 'react';
+import { StrictMode, useState } from 'react';
 
 import { App } from '~/components/app/App';
 import { IdentityProvider } from '~/components/app/IdentityContext';

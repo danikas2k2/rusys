@@ -1,4 +1,5 @@
-import React, { Suspense, use, ViewTransition } from 'react';
+import type React from 'react';
+import { Suspense, use, ViewTransition } from 'react';
 
 import { Label } from '~/components/common/Label';
 import { ScreenError } from '~/components/common/ScreenError';

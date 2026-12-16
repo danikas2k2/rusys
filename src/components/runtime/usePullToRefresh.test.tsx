@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { Mock } from 'vitest';
 
-import React from 'react';
+import type React from 'react';
 
 import { useRefreshAll } from '~/components/runtime/RefreshContext';
 import { usePullToRefresh } from '~/components/runtime/usePullToRefresh';

@@ -1,5 +1,6 @@
 import { Group as MantineGroup, Tabs, Text } from '@mantine/core';
-import React, { startTransition, useEffect, useLayoutEffect, useRef } from 'react';
+import type React from 'react';
+import { startTransition, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { Thumbnail } from '~/components/common/Thumbnail';
 import { trackFaroEvent } from '~/lib/observability/faro';

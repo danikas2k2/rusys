@@ -4,7 +4,8 @@ import { MockTheme } from '@tests/MockTheme';
 
 import { MantineProvider } from '@mantine/core';
 import { NextIntlClientProvider } from 'next-intl';
-import React, { useEffect } from 'react';
+import type React from 'react';
+import { useEffect } from 'react';
 
 import { AmountBox } from '~/features/products/AmountBox';
 import { AmountVariantsTab } from '~/features/products/AmountVariantsTab';

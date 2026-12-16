@@ -1,5 +1,6 @@
 import { Button } from '@mantine/core';
-import React, { useCallback } from 'react';
+import type React from 'react';
+import { useCallback } from 'react';
 
 import { ConfirmationDialogIcon, DeleteIcon } from '@icons';
 

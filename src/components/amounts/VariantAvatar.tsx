@@ -1,5 +1,5 @@
 import type { AvatarProps } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 
 import { formatQuarter, formatVolume, formatWeight } from '~/common/utils/amounts';
 import { Thumbnail } from '~/components/common/Thumbnail';

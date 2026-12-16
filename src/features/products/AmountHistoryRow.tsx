@@ -1,5 +1,6 @@
 import { Group, Stack, Table, Text, VisuallyHidden } from '@mantine/core';
-import React, { startTransition, useCallback, useId, useLayoutEffect, useRef, useState, ViewTransition } from 'react';
+import type React from 'react';
+import { startTransition, useCallback, useId, useLayoutEffect, useRef, useState, ViewTransition } from 'react';
 
 import { AmountsCell } from '~/components/amounts/AmountsCell';
 import { EmailAvatar } from '~/components/common/EmailAvatar';

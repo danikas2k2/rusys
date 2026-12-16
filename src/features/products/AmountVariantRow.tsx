@@ -1,5 +1,6 @@
 import { ActionIcon, Flex, NumberInput } from '@mantine/core';
-import React, { useCallback } from 'react';
+import type React from 'react';
+import { useCallback } from 'react';
 
 import { ConsumedIcon, DecreaseIcon, IncreaseIcon, RecycledIcon, UpdatedIcon } from '@icons';
 

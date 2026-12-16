@@ -1,5 +1,6 @@
 import { AppShell, ScrollArea } from '@mantine/core';
-import React, { use } from 'react';
+import type React from 'react';
+import { use } from 'react';
 
 import { AppVersion } from '~/components/app/AppVersion';
 import { InitialResourceContext } from '~/components/app/InitialResourceContext';

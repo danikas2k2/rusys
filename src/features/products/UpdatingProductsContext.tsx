@@ -1,4 +1,5 @@
-import React, { createContext, use, useCallback, useState } from 'react';
+import type React from 'react';
+import { createContext, use, useCallback, useState } from 'react';
 
 import { getId } from '~/lib/utils/id';
 import type { ProductAmounts } from '~/schema';

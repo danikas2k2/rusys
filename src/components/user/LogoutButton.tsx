@@ -2,7 +2,8 @@ import { ActionIcon, Button, Group, Text, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { googleLogout } from '@react-oauth/google';
 import { useRouter } from 'next/navigation';
-import React, { useCallback } from 'react';
+import type React from 'react';
+import { useCallback } from 'react';
 
 import { ConfirmationDialogIcon, LogoutIcon } from '@icons';
 

@@ -1,5 +1,6 @@
 import { Alert, Button, Group, Select, Stack, Text, type ComboboxItem } from '@mantine/core';
-import React, { useCallback, useMemo, useState } from 'react';
+import type React from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import { AddIcon, CancelIcon, MoveIcon } from '@icons';
 

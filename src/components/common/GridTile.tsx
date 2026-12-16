@@ -1,6 +1,6 @@
 import { Card, Group, Stack, Text } from '@mantine/core';
 import Image from 'next/image';
-import React from 'react';
+import type React from 'react';
 
 import { Thumbnail } from '~/components/common/Thumbnail';
 import { localImageLoader } from '~/lib/utils/localImageLoader';

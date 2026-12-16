@@ -1,5 +1,6 @@
 import { Group, Title } from '@mantine/core';
-import React, { useEffect, useLayoutEffect, useRef, ViewTransition } from 'react';
+import type React from 'react';
+import { useEffect, useLayoutEffect, useRef, ViewTransition } from 'react';
 
 import { CategoryRail } from '~/features/filters/CategoryRail';
 import { useQuickFilter } from '~/features/filters/QuickFilterContext';

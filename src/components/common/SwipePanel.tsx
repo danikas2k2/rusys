@@ -1,5 +1,6 @@
 import { Group, Portal } from '@mantine/core';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useActiveContent, type ActiveContent } from '~/components/runtime/ActiveContentContext';
 import { useSwipePanelDragApi, useSwipePanelWidth } from '~/components/runtime/SwipeControlsContext';

@@ -3,7 +3,7 @@ import user from '@testing-library/user-event';
 import { expectEvent } from '@tests/matchers';
 import { MockThemeActive } from '@tests/MockThemeActive';
 
-import React from 'react';
+import type React from 'react';
 
 import { SwipeControls } from '~/components/runtime/SwipeControls';
 

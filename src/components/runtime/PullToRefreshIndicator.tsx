@@ -1,4 +1,5 @@
-import React, { ViewTransition } from 'react';
+import type React from 'react';
+import { ViewTransition } from 'react';
 
 import { RefreshIcon } from '@icons';
 

@@ -1,4 +1,5 @@
-import React, { useCallback } from 'react';
+import type React from 'react';
+import { useCallback } from 'react';
 
 import { ImageDropzone } from '~/components/images/ImageDropzone';
 import { useStagedImage } from '~/components/images/useStagedImage';

@@ -1,5 +1,6 @@
 import { noop } from 'lodash';
-import React, { createContext, use, useMemo, useState } from 'react';
+import type React from 'react';
+import { createContext, use, useMemo, useState } from 'react';
 
 export const MissingOnlyContext = createContext<[boolean, (v: boolean) => void]>([false, noop]);
 

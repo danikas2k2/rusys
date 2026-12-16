@@ -5,7 +5,7 @@ import { MockData } from '@tests/MockData';
 import { MockTheme } from '@tests/MockTheme';
 
 import type { UniqueIdentifier } from '@dnd-kit/core';
-import React from 'react';
+import type React from 'react';
 
 import { DraggableContent } from '~/components/common/DraggableContent';
 import { useReorderHandler } from '~/components/hooks/useReorderHandler';

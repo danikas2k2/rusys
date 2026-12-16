@@ -2,7 +2,8 @@
 
 import { Avatar, type AvatarProps } from '@mantine/core';
 import Image from 'next/image';
-import React, { useState } from 'react';
+import type React from 'react';
+import { useState } from 'react';
 
 import { localImageLoader } from '~/lib/utils/localImageLoader';
 

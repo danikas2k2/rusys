@@ -1,6 +1,7 @@
 import { Modal } from '@mantine/core';
 import Image from 'next/image';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useDialogTracking } from '~/components/common/useUsageTracking';
 import { useLabel } from '~/lib/hooks/useLabel';

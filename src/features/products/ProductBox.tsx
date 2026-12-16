@@ -1,7 +1,8 @@
 import { Accordion, ActionIcon, Button, Group, Select, Stack, TextInput, type ComboboxItem } from '@mantine/core';
 import { schemaResolver, useForm } from '@mantine/form';
 import equal from 'fast-deep-equal';
-import React, {
+import type React from 'react';
+import {
     startTransition,
     useCallback,
     useEffect,
