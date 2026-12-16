@@ -2,6 +2,7 @@ import { Divider, Flex, Loader, Table } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import React, { useDeferredValue, useEffect, useRef, useState } from 'react';
 
+import { matchesProduct } from '~/common/catalog';
 import { Label } from '~/components/common/Label';
 import { useActiveContent } from '~/components/runtime/ActiveContentContext';
 import { AmountHistoryRow } from '~/features/products/AmountHistoryRow';
@@ -21,19 +22,21 @@ export function AmountHistoryTab() {
     const activeData = useDeferredValue(active?.data);
     const group = activeData?.group ?? '';
     const name = activeData?.name ?? '';
+    const productId = activeData?.productId;
     const year = activeData?.year ?? 0;
 
-    const revision = useHistoryRevision({ group, name });
-    const loader = useGetProductHistory({ year, group, name });
+    const request = { year, group, name, ...(productId ? { productId } : {}) };
+    const revision = useHistoryRevision(request);
+    const loader = useGetProductHistory(request);
     const products = useProducts();
-    const product = products.find((item) => item.group === group && item.name === name);
+    const product = products.find((item) => matchesProduct(item, request));
     const history = product?.history?.[year];
     const handleRefreshFailure = () => {
         setRefreshFailed(true);
-        invalidatePendingProductHistory(client, { group, name, year });
+        invalidatePendingProductHistory(client, request);
         client.setQueryData<readonly Product[]>(CATALOG_KEYS.products, (items) =>
             items?.map((item) => {
-                if (item.group !== group || item.name !== name || !item.history) {
+                if (!matchesProduct(item, request) || !item.history) {
                     return item;
                 }
                 const { [year]: _removed, ...remainingHistory } = item.history;
@@ -80,6 +83,7 @@ export function AmountHistoryTab() {
             updates={history.updates}
             undates={history.undates}
             loader={loader}
+            productId={productId}
             onRefreshFailure={handleRefreshFailure}
         />
     );
@@ -89,11 +93,13 @@ function HistoryTable({
     updates,
     undates,
     loader,
+    productId,
     onRefreshFailure,
 }: {
     updates: readonly History[];
     undates: readonly History[];
     loader?: () => Promise<void>;
+    productId?: string;
     onRefreshFailure?: () => void;
 }) {
     const [expandedEntry, setExpandedEntry] = useState<string | null>(null);
@@ -116,6 +122,7 @@ function HistoryTable({
                     <AmountHistoryRow
                         key={`${h.time}:${h.year}`}
                         h={h}
+                        productId={productId}
                         onMoved={loader}
                         expandedEntry={expandedEntry}
                         setExpandedEntry={setExpandedEntry}

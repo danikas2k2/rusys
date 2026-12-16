@@ -1,9 +1,11 @@
 import { renderHook } from '@testing-library/react';
 import { MockData } from '@tests/MockData';
 
+import { CATALOG_CONFLICT } from '~/common/catalog';
 import { useGetProducts } from '~/features/products/hooks/useGetProducts';
 import { useTransferAmounts } from '~/features/products/hooks/useTransferAmounts';
 import { trackFaroEvent } from '~/lib/observability/faro';
+import { SchemaError } from '~/schema';
 import { transferAmountsAction } from '~/server/actions/products';
 
 vi.mock(import('~/server/actions/products'));
@@ -12,6 +14,26 @@ vi.mock(import('~/features/products/hooks/useGetProducts'));
 
 describe('useTransferAmounts', () => {
     afterEach(() => vi.clearAllMocks());
+
+    it('refreshes the catalog when a transfer conflicts with an archived target', async () => {
+        const refresh = vi.fn();
+        vi.mocked(useGetProducts).mockReturnValueOnce(refresh);
+        vi.mocked(transferAmountsAction).mockResolvedValueOnce(CATALOG_CONFLICT);
+        const { result } = renderHook(() => useTransferAmounts(), { wrapper: MockData });
+
+        await expect(
+            result.current({
+                group: 'Daržovės',
+                name: 'Morkos',
+                year: 22,
+                targetGroup: 'Vaisiai',
+                targetName: 'Obuoliai',
+                amounts: [{ variant: '1l', amount: 1 }],
+            })
+        ).rejects.toThrow(SchemaError.ConcurrentEdit);
+
+        expect(refresh).toHaveBeenCalledExactlyOnceWith();
+    });
 
     it('propagates persistence failures without refreshing or exposing private content in telemetry', async () => {
         const error = new Error('Sensitive persistence failure for Private product');

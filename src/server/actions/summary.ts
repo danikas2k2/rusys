@@ -14,7 +14,7 @@ import { withinTransaction } from '~/server/db';
 
 export async function readSummary() {
     await requireSession();
-    return withinTransaction(getFullSummary);
+    return withinTransaction((session) => getFullSummary(session, true));
 }
 
 export async function getSummaryHistory(request: ProductYearIdentity): Promise<ProductHistory> {

@@ -51,10 +51,11 @@ export function buildHistoryPipeline(
     yearFilter: Document,
     amountFilter: Document = { $ne: [{ $ifNull: ['$$a.amount', 0] }, 0] },
     yearEntryFilter?: Document,
-    projectRecycleSource = false
+    projectRecycleSource = false,
+    matchNames = true
 ): Document[] {
     return [
-        { $match: { [field]: { $exists: true, $ne: [] }, group, name } },
+        { $match: { [field]: { $exists: true, $ne: [] }, ...(matchNames && { group, name }) } },
         { $unwind: `$${field}` },
         ...(projectRecycleSource ? projectRecycleEntries(field) : []),
         { $match: yearFilter },
@@ -183,6 +184,7 @@ export function buildHistoryPipeline(
                     sessionId: '$sessionId',
                     year: '$year',
                     variant: '$amounts.variant',
+                    variantId: '$amounts.variantId',
                     recycledKey: { $ifNull: ['$amounts.recycled', null] },
                     suspiciousKey: { $cond: [{ $eq: ['$amounts.suspicious', true] }, true, null] },
                     homeKey: { $cond: [{ $eq: ['$amounts.home', true] }, true, null] },
@@ -208,6 +210,13 @@ export function buildHistoryPipeline(
                     $push: {
                         $mergeObjects: [
                             { variant: '$_id.variant', amount: '$amount' },
+                            {
+                                $cond: [
+                                    { $eq: [{ $type: '$_id.variantId' }, 'string'] },
+                                    { variantId: '$_id.variantId' },
+                                    {},
+                                ],
+                            },
                             { $cond: [{ $ne: ['$_id.recycledKey', null] }, { recycled: '$_id.recycledKey' }, {}] },
                             {
                                 $cond: [

@@ -48,6 +48,89 @@ describe('<VariantBox>', () => {
 
     const onClose = vi.fn();
 
+    it('preserves the inline variant draft when its locked category is renamed', async () => {
+        const groupId = '000000000000000000000001';
+        const dialog = (group: string) => (
+            <MockApp state={{ groups: [{ group, id: groupId, order: 0 }] }}>
+                <VariantBox opened group={group} groupId={groupId} lockGroup onClose={onClose} />
+            </MockApp>
+        );
+        const { rerender } = render(dialog('Produce'));
+        const name = screen.getByRole('textbox', { name: 'Variant name' });
+        await user.type(name, 'New size');
+
+        rerender(dialog('Berries'));
+
+        expect(screen.getByRole('combobox', { name: 'Category' })).toBeDisabled();
+        expect(name).toHaveValue('New size');
+    });
+
+    it('uses the latest variant values on request and restores keyboard focus', async () => {
+        const variant = { group: 'Daržovės', variant: 'Litras', order: 0 };
+        const dialog = (suffix: string) => (
+            <MockApp state={{ groups: state.groups, variants: [{ ...variant, suffix }] }}>
+                <VariantBox opened {...variant} onClose={onClose} />
+            </MockApp>
+        );
+        const { rerender } = render(dialog(''));
+        const name = screen.getByRole('textbox', { name: 'Variant name' });
+        await user.clear(name);
+        await user.type(name, 'Du litrai');
+
+        rerender(dialog('L'));
+        const accept = await screen.findByRole('button', { name: 'Use latest values' });
+
+        expect(name).toHaveValue('Du litrai');
+        expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled();
+
+        await user.click(accept);
+
+        expect(name).toHaveValue('Litras');
+        expect(name).toHaveFocus();
+        expect(screen.getByRole('textbox', { name: 'Suffix' })).toHaveValue('L');
+    });
+
+    it('blocks saving when another session removes the selected variant', async () => {
+        const variant = { group: 'Daržovės', variant: 'Litras', order: 0 };
+        const dialog = (exists: boolean) => (
+            <MockApp state={{ groups: state.groups, variants: exists ? [variant] : [] }}>
+                <VariantBox opened {...variant} onClose={onClose} />
+            </MockApp>
+        );
+        const { rerender } = render(dialog(true));
+        const name = screen.getByRole('textbox', { name: 'Variant name' });
+        await user.clear(name);
+        await user.type(name, 'Du litrai');
+
+        rerender(dialog(false));
+
+        await expect(screen.findByRole('alert')).resolves.toHaveTextContent('Reopen it from the updated list');
+        expect(name).toHaveValue('Du litrai');
+        expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled();
+    });
+
+    it('keeps a local suffix while taking the newer volume after a conflict', async () => {
+        const variant = { group: 'Daržovės', variant: 'Litras', order: 0, count: 1, units: 'l' } as const;
+        const update = vi.fn().mockResolvedValue(undefined);
+        vi.mocked(useUpdateVariant).mockReturnValue(update);
+        const dialog = (count: number) => (
+            <MockApp state={{ groups: state.groups, variants: [{ ...variant, count }] }}>
+                <VariantBox opened {...variant} onClose={onClose} />
+            </MockApp>
+        );
+        const { rerender } = render(dialog(1));
+        await user.type(screen.getByRole('textbox', { name: 'Suffix' }), 'L');
+
+        rerender(dialog(2));
+        await user.click(await screen.findByRole('button', { name: 'Keep my edits' }));
+        await user.click(screen.getByRole('button', { name: 'Update' }));
+
+        expect(update).toHaveBeenCalledExactlyOnceWith(
+            { group: variant.group, variant: variant.variant, suffix: 'L', count: 2, units: 'l' },
+            { suffix: '', count: 2, units: 'l' }
+        );
+    });
+
     it('does not render when opened=false', () => {
         render(
             <MockApp state={state}>
@@ -112,8 +195,12 @@ describe('<VariantBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Variant name' }), 'Didelis');
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(updateGroup).toHaveBeenCalledWith({ group: 'Konservai', annual: true, review: false, image: '' });
-            expect(updateVariant).toHaveBeenCalledWith({ group: 'Konservai', variant: 'Didelis', suffix: '' });
+            expect(updateGroup).toHaveBeenCalledWith(
+                { group: 'Konservai', annual: true, review: false, image: '' },
+                undefined,
+                null
+            );
+            expect(updateVariant).toHaveBeenCalledWith({ group: 'Konservai', variant: 'Didelis', suffix: '' }, null);
         });
     });
 
@@ -262,13 +349,16 @@ describe('<VariantBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Suffix' }), '4½');
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(updateVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: '4.5',
-                suffix: '4½',
-                count: 500,
-                units: 'vnt',
-            });
+            expect(updateVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: '4.5',
+                    suffix: '4½',
+                    count: 500,
+                    units: 'vnt',
+                },
+                null
+            );
             expect(onClose).toHaveBeenCalledWith('Daržovės', '4.5');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
@@ -287,13 +377,16 @@ describe('<VariantBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Amount' }), '500');
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(updateVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: '4.5',
-                suffix: '',
-                count: 500,
-                units: 'vnt',
-            });
+            expect(updateVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: '4.5',
+                    suffix: '',
+                    count: 500,
+                    units: 'vnt',
+                },
+                null
+            );
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
         });
@@ -355,14 +448,17 @@ describe('<VariantBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Suffix' }), '4½');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: 'd',
-                targetVariant: '4.5',
-                suffix: '4½',
-                count: 500,
-                units: 'ml',
-            });
+            expect(renameVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: 'd',
+                    targetVariant: '4.5',
+                    suffix: '4½',
+                    count: 500,
+                    units: 'ml',
+                },
+                { suffix: '', count: 500, units: 'ml' }
+            );
             expect(onClose).toHaveBeenCalledWith('Daržovės', '4.5');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
@@ -380,14 +476,17 @@ describe('<VariantBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Variant name' }), '4.5');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: 'd',
-                targetVariant: '4.5',
-                suffix: '',
-                count: 500,
-                units: 'ml',
-            });
+            expect(renameVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: 'd',
+                    targetVariant: '4.5',
+                    suffix: '',
+                    count: 500,
+                    units: 'ml',
+                },
+                { suffix: '', count: 500, units: 'ml' }
+            );
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
         });
@@ -467,15 +566,18 @@ describe('<VariantBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Variant name' }), 'NewVariant');
             await user.click(screen.getByRole('button', { name: 'Duplicate' }));
 
-            expect(copyVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: 'd',
-                targetGroup: 'Uogienės',
-                targetVariant: 'NewVariant',
-                suffix: '',
-                count: 500,
-                units: 'ml',
-            });
+            expect(copyVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: 'd',
+                    targetGroup: 'Uogienės',
+                    targetVariant: 'NewVariant',
+                    suffix: '',
+                    count: 500,
+                    units: 'ml',
+                },
+                { suffix: '', count: 500, units: 'ml' }
+            );
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'NewVariant');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
@@ -494,15 +596,18 @@ describe('<VariantBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Variant name' }), 'NewVariant');
             await user.click(screen.getByRole('button', { name: 'Duplicate' }));
 
-            expect(copyVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: 'd',
-                targetGroup: 'Uogienės',
-                targetVariant: 'NewVariant',
-                suffix: '',
-                count: 500,
-                units: 'ml',
-            });
+            expect(copyVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: 'd',
+                    targetGroup: 'Uogienės',
+                    targetVariant: 'NewVariant',
+                    suffix: '',
+                    count: 500,
+                    units: 'ml',
+                },
+                { suffix: '', count: 500, units: 'ml' }
+            );
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
         });
@@ -529,15 +634,18 @@ describe('<VariantBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Suffix' }), 'new-suffix');
             await user.click(screen.getByRole('button', { name: 'Duplicate' }));
 
-            expect(copyVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: 'd',
-                targetGroup: 'Uogienės',
-                targetVariant: 'NewVariant',
-                suffix: 'new-suffix',
-                count: 500,
-                units: 'ml',
-            });
+            expect(copyVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: 'd',
+                    targetGroup: 'Uogienės',
+                    targetVariant: 'NewVariant',
+                    suffix: 'new-suffix',
+                    count: 500,
+                    units: 'ml',
+                },
+                { suffix: 'test', count: 500, units: 'ml' }
+            );
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'NewVariant');
         });
     });
@@ -639,7 +747,7 @@ describe('<VariantBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(updateVariant).toHaveBeenCalledWith({ group: 'Daržovės', variant: 'NewOne', suffix: '' });
+            expect(updateVariant).toHaveBeenCalledWith({ group: 'Daržovės', variant: 'NewOne', suffix: '' }, null);
             expect(onClose).toHaveBeenCalledWith('Daržovės', 'NewOne');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
@@ -661,13 +769,16 @@ describe('<VariantBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(updateVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: '750vnt',
-                suffix: '',
-                count: 750,
-                units: 'vnt',
-            });
+            expect(updateVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: '750vnt',
+                    suffix: '',
+                    count: 750,
+                    units: 'vnt',
+                },
+                null
+            );
             expect(onClose).toHaveBeenCalledWith('Daržovės', '750vnt');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
@@ -730,13 +841,16 @@ describe('<VariantBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(updateVariant).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                variant: 'BothFilled',
-                suffix: '',
-                count: 500,
-                units: 'vnt',
-            });
+            expect(updateVariant).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    variant: 'BothFilled',
+                    suffix: '',
+                    count: 500,
+                    units: 'vnt',
+                },
+                null
+            );
             expect(onClose).toHaveBeenCalledWith('Daržovės', 'BothFilled');
         });
     });

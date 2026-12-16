@@ -1,9 +1,11 @@
 import { ActionIcon, Button, Checkbox, Group, Stack, TextInput } from '@mantine/core';
 import { schemaResolver, useForm } from '@mantine/form';
+import equal from 'fast-deep-equal';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { AddIcon, AnnualIcon, CancelIcon, CategoriesNavIcon, DeleteIcon, ReviewIcon, UpdateIcon } from '@icons';
 
+import { CatalogEditConflict } from '~/components/common/CatalogEditConflict';
 import { ConfirmableModal } from '~/components/common/ConfirmableModal';
 import { DialogIcon } from '~/components/common/DialogIcon';
 import { IconButtonTooltip } from '~/components/common/IconButtonTooltip';
@@ -16,17 +18,20 @@ import { useUpdateGroup } from '~/features/groups/hooks/useUpdateGroup';
 import { useLabels } from '~/lib/hooks/useLabels';
 import { trackFaroEvent } from '~/lib/observability/faro';
 import { getErrorMessage } from '~/lib/utils/errors';
+import { mergeCatalogDraft } from '~/lib/utils/mergeCatalogDraft';
 import { equals } from '~/lib/utils/names';
 import { SchemaError, updateGroupSchema, type GroupIdentity } from '~/schema';
+import { groupEdit } from '~/schema/catalogEdits';
 import { useGroups } from '~/store/groups';
 
 interface GroupBoxProps {
     opened?: boolean;
     group?: string;
+    id?: string;
     annual?: boolean;
     review?: boolean;
     image?: string;
-    onClose: (group?: string) => void;
+    onClose: (group?: string, groupId?: string) => void;
     onAfterClose?: () => void;
     onDelete?: () => void;
     closeOnEscape?: boolean;
@@ -35,6 +40,7 @@ interface GroupBoxProps {
 
 export function GroupBox({
     group: initialGroup = '',
+    id,
     annual: initialAnnual = true,
     review: initialReview = false,
     image: initialImage = '',
@@ -52,6 +58,14 @@ export function GroupBox({
     const groups = useGroups();
 
     const [savedGroup, setSavedGroup] = useState(initialGroup);
+    const [savedId, setSavedId] = useState(id);
+    const [base, setBase] = useState(() =>
+        groupEdit({ annual: initialAnnual, review: initialReview, image: initialImage })
+    );
+    const [observed, setObserved] = useState(false);
+    const current = groups.find((group) => (savedId ? group.id === savedId : group.group === savedGroup));
+    const latest = current ? groupEdit(current) : undefined;
+    const conflict = isEditing && observed && (!latest || current?.group !== savedGroup || !equal(base, latest));
     const form = useForm({
         initialValues: {
             group: initialGroup,
@@ -84,6 +98,9 @@ export function GroupBox({
         if (opened) {
             // eslint-disable-next-line react-hooks/set-state-in-effect -- Reset persisted identity when the modal opens.
             setSavedGroup(initialGroup);
+            setSavedId(id);
+            setBase(groupEdit({ annual: initialAnnual, review: initialReview, image: initialImage }));
+            setObserved(false);
             formRef.current.setValues({
                 group: initialGroup,
                 annual: initialAnnual,
@@ -96,7 +113,14 @@ export function GroupBox({
             setSubmitting(false);
             setLoading(false);
         }
-    }, [opened, initialGroup, initialAnnual, initialReview, initialImage]);
+    }, [opened, id, initialGroup, initialAnnual, initialReview, initialImage]);
+
+    useEffect(() => {
+        if (opened && current && equal(base, groupEdit(current))) {
+            // eslint-disable-next-line react-hooks/set-state-in-effect -- Remember that this edit had a live catalog record.
+            setObserved(true);
+        }
+    }, [opened, current, base]);
 
     const stagedImage = useStagedImage(!!opened, (image) => {
         formRef.current.setFieldValue('image', image);
@@ -112,9 +136,22 @@ export function GroupBox({
 
     const updateGroup = useUpdateGroup();
     const renameGroup = useRenameGroup();
+    const resolve =
+        current && latest
+            ? (keepEdits: boolean) => {
+                  const values = { ...latest, group: current.group };
+                  const draft = keepEdits ? mergeCatalogDraft(values, form.values, form.isDirty) : values;
+                  form.setValues(draft);
+                  form.resetDirty(values);
+                  form.clearErrors();
+                  setBase(latest);
+                  setSavedGroup(current.group);
+                  inputRef.current?.focus();
+              }
+            : undefined;
     const handleSubmit = async (e: React.SubmitEvent) => {
         e.preventDefault();
-        if (stagedImage.busy || submitting) {
+        if (stagedImage.busy || submitting || conflict) {
             return;
         }
         trackFaroEvent('form_submitted', { form: 'group' });
@@ -140,20 +177,36 @@ export function GroupBox({
         }, 300);
 
         try {
-            const values = { ...form.values, ...updateGroupSchema.parse(form.values) };
+            const values = { ...form.values, ...updateGroupSchema.parse(form.values), ...(savedId && { id: savedId }) };
+            let groupId = savedId;
             if (savedGroup && values.group !== savedGroup) {
-                await renameGroup({ ...values, group: savedGroup, targetGroup: values.group });
+                await renameGroup({ ...values, group: savedGroup, targetGroup: values.group }, undefined, base);
             } else {
-                await updateGroup(values);
+                const updatedId = await updateGroup(values, undefined, savedGroup ? base : null);
+                if (typeof updatedId === 'string') {
+                    groupId = updatedId;
+                }
             }
             trackFaroEvent('form_result', { form: 'group', result: 'success' });
-            onClose(values.group);
+            if (groupId) {
+                onClose(values.group, groupId);
+            } else {
+                onClose(values.group);
+            }
         } catch (error) {
             trackFaroEvent('form_result', { form: 'group', result: 'error' });
             if (getErrorMessage(error) === SchemaError.ImageUnavailable) {
                 setSavedGroup(form.values.group.trim());
+                if (error instanceof Error && 'id' in error && typeof error.id === 'string') {
+                    setSavedId(error.id);
+                }
+                setBase({ ...groupEdit(form.values), image: base.image });
+                setObserved(false);
                 form.setFieldError('image', getErrorMessage(error));
             } else {
+                if (getErrorMessage(error) === SchemaError.ConcurrentEdit) {
+                    setObserved(true);
+                }
                 form.setFieldError('group', getErrorMessage(error));
             }
             // istanbul ignore next - ref.current is always assigned in React Testing Library
@@ -185,6 +238,13 @@ export function GroupBox({
             {(handleClose) => (
                 <form onSubmit={handleSubmit}>
                     <Stack>
+                        {conflict && (
+                            <CatalogEditConflict
+                                resolve={resolve}
+                                dirty={form.isDirty()}
+                                disabled={submitting || stagedImage.busy}
+                            />
+                        )}
                         <TextInput
                             ref={inputRef}
                             data-autofocus
@@ -265,8 +325,8 @@ export function GroupBox({
                                         variant="outline"
                                         color="negative"
                                         size="lg"
-                                        disabled={loading}
                                         onClick={onDelete}
+                                        disabled={conflict || submitting}
                                         aria-label={_('Remove')}
                                     >
                                         <DeleteIcon size={18} />
@@ -285,7 +345,7 @@ export function GroupBox({
                                 </Button>
                                 <Button
                                     type="submit"
-                                    disabled={submitting || stagedImage.busy}
+                                    disabled={submitting || stagedImage.busy || conflict}
                                     loading={loading}
                                     leftSection={isEditing ? <UpdateIcon size={18} /> : <AddIcon size={18} />}
                                     {...(!isEditing ? { color: 'positive', 'data-color': 'positive' } : {})}

@@ -4,7 +4,10 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
+import { MongoClient } from 'mongodb';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+
+import { migrateCatalog } from '~/server/catalogMigration';
 
 async function main() {
     // Never load .env.local here: the app process receives an explicit temporary DB URI.
@@ -14,6 +17,12 @@ async function main() {
     });
     const imagesDir = await mkdtemp(path.join(os.tmpdir(), 'rusys-e2e-images-'));
     const dbName = 'rusys_playwright';
+    const client = await MongoClient.connect(mongo.getUri());
+    try {
+        await migrateCatalog(client.db(dbName));
+    } finally {
+        await client.close();
+    }
     const runtimePath = path.resolve(import.meta.dirname, '.runtime.json');
     await writeFile(
         runtimePath,

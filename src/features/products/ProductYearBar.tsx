@@ -3,6 +3,7 @@ import React, { startTransition, useCallback, useMemo } from 'react';
 
 import { HistoryTabIcon, PencilIcon, RecycledIcon } from '@icons';
 
+import { matchesProduct } from '~/common/catalog';
 import { getCombinedAmounts } from '~/common/utils/amounts';
 import { getCurrentConsumptionYear, RECENT_CONSUMPTION_YEARS } from '~/common/utils/consumptionYear';
 import { AnnotatedTotalAmounts } from '~/components/amounts/AnnotatedTotalAmounts';
@@ -65,17 +66,22 @@ export function ProductYearBar({
     const thisYear = new Date().getFullYear() % 100;
 
     const activeData = active?.data;
-    const group = activeData?.group ?? '';
-    const name = activeData?.name ?? '';
+    const productId = activeData?.productId;
     const year = activeData?.year ?? 0;
 
     const activeProduct = useMemo(
         () =>
-            activeData ? products.find((p) => p.group === activeData.group && p.name === activeData.name) : undefined,
-        [activeData, products]
+            activeData
+                ? products.find((p) =>
+                      productId ? p.id === productId : p.group === activeData.group && p.name === activeData.name
+                  )
+                : undefined,
+        [activeData, productId, products]
     );
+    const group = activeProduct?.group ?? activeData?.group ?? '';
+    const name = activeProduct?.name ?? activeData?.name ?? '';
 
-    const summary = useSummary().find((item) => item.group === group && item.name === name);
+    const summary = useSummary().find((item) => matchesProduct(item, { group, name, productId }));
     const currentConsumptionYear = getCurrentConsumptionYear();
     const summaryAmounts = year ? summary?.years?.find((entry) => entry.year === year)?.amounts : undefined;
     const consumptionYears = useMemo(
@@ -154,10 +160,14 @@ export function ProductYearBar({
             return;
         }
         setUpdating(activeData, true);
-        await setProductRemoving({ group, name, year, removing: !removingYear }).finally(() =>
-            setUpdating(activeData, false)
-        );
-    }, [activeData, group, name, year, removingYear, setUpdating, setProductRemoving]);
+        await setProductRemoving({
+            group,
+            name,
+            ...(productId ? { productId } : {}),
+            year,
+            removing: !removingYear,
+        }).finally(() => setUpdating(activeData, false));
+    }, [activeData, group, name, productId, year, removingYear, setUpdating, setProductRemoving]);
 
     if (!activeData) {
         return null;

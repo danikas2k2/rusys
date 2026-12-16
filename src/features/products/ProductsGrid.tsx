@@ -9,8 +9,11 @@ import { useGetProducts } from '~/features/products/hooks/useGetProducts';
 import { useProductsHasData } from '~/features/products/hooks/useProductsHasData';
 import { useMissingOnly } from '~/features/products/MissingOnlyContext';
 import { ProductTile } from '~/features/products/ProductTile';
-import { buildProductGridTree, type ProductGridNode } from '~/features/products/utils/buildProductGridTree';
-import { getId } from '~/lib/utils/id';
+import {
+    buildProductGridTree,
+    gridProductKey,
+    type ProductGridNode,
+} from '~/features/products/utils/buildProductGridTree';
 import { prefersReducedMotion } from '~/lib/utils/motion';
 import { useProducts } from '~/store/products';
 
@@ -47,7 +50,7 @@ function ProductGridSection({ nodes, annual, toggleHandlers, eagerInitialImages 
             {sections.map((section, sectionIndex) => {
                 const rows = { sm: Math.ceil(section.length / 2), lg: Math.ceil(section.length / 3) };
                 return (
-                    <React.Fragment key={getId(section[0].product.group, section[0].product.name)}>
+                    <React.Fragment key={gridProductKey(section[0].product)}>
                         <SimpleGrid
                             cols={GRID_COLS}
                             spacing="0.5rem"
@@ -60,7 +63,7 @@ function ProductGridSection({ nodes, annual, toggleHandlers, eagerInitialImages 
                         >
                             {section.map((node, index) => (
                                 <ViewTransition
-                                    key={getId(node.product.group, node.product.name)}
+                                    key={gridProductKey(node.product)}
                                     enter="product-tile-enter"
                                     exit="product-tile-exit"
                                     update={node.hasChildren ? 'grouped-product-update' : 'none'}
@@ -76,9 +79,7 @@ function ProductGridSection({ nodes, annual, toggleHandlers, eagerInitialImages 
                                         annual={annual}
                                         hasChildren={node.hasChildren}
                                         expanded={node.expanded}
-                                        onToggleExpand={toggleHandlers.get(
-                                            getId(node.product.group, node.product.name)
-                                        )}
+                                        onToggleExpand={toggleHandlers.get(gridProductKey(node.product))}
                                         totalAmounts={node.totalAmounts}
                                         hasNonEmptyDescendant={node.hasNonEmptyDescendant}
                                     />
@@ -89,7 +90,7 @@ function ProductGridSection({ nodes, annual, toggleHandlers, eagerInitialImages 
                             .filter((node) => node.hasChildren)
                             .map((node) => (
                                 // Keep collapsed descendants mounted, outside the column flow.
-                                <Collapse key={getId(node.product.group, node.product.name)} expanded={node.expanded}>
+                                <Collapse key={gridProductKey(node.product)} expanded={node.expanded}>
                                     <div data-children-panel>
                                         <ProductGridSection
                                             nodes={node.children}
@@ -118,10 +119,10 @@ export function ProductsGrid() {
         if (displayProducts === allProducts) {
             return;
         }
-        const displayedIds = new Set(displayProducts.map((product) => getId(product.group, product.name)));
+        const displayedIds = new Set(displayProducts.map(gridProductKey));
         const membershipChanged =
             displayedIds.size !== allProducts.length ||
-            allProducts.some((product) => !displayedIds.has(getId(product.group, product.name)));
+            allProducts.some((product) => !displayedIds.has(gridProductKey(product)));
         if (!membershipChanged) {
             const frame = requestAnimationFrame(() => setDisplayProducts(allProducts));
             return () => cancelAnimationFrame(frame);
@@ -165,7 +166,7 @@ export function ProductsGrid() {
         const map = new Map<string, () => void>();
         const walk = (list: readonly ProductGridNode[]) => {
             for (const n of list) {
-                const id = getId(n.product.group, n.product.name);
+                const id = gridProductKey(n.product);
                 map.set(id, () => handleToggleExpand(id));
                 walk(n.children);
             }

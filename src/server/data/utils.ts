@@ -8,7 +8,7 @@ import {
 } from 'mongodb';
 
 import { SchemaError } from '~/schema';
-import { imageFieldUpdate, resolveImage } from '~/server/data/resolveImage';
+import { imageFieldUpdate, resolveImage, type DeferImageDeletion } from '~/server/data/resolveImage';
 
 export const hasEffect = (
     res: BulkWriteResult | UpdateResult | DeleteResult | InsertOneResult | InsertManyResult
@@ -34,8 +34,10 @@ export function handleDuplicate<T>(e: unknown, fn: () => T): T {
 
 export async function getImageFieldUpdate<T extends { image?: string; photo?: string }>(
     existing: T | null,
-    image?: string
+    image?: string,
+    defer?: DeferImageDeletion
 ): Promise<{ $set: Record<string, string>; $unset: Record<string, 1> } | undefined> {
-    const resolved = image !== undefined ? await resolveImage(image, existing?.image, existing?.photo) : undefined;
+    const resolved =
+        image === undefined ? undefined : await resolveImage(image, existing?.image, existing?.photo, defer);
     return resolved ? imageFieldUpdate(resolved, 'image', 'photo') : undefined;
 }

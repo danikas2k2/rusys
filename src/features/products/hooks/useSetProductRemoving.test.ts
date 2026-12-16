@@ -70,6 +70,34 @@ describe('useSetProductRemoving', () => {
         });
     });
 
+    it('updates and rolls back only the ID in the request when the old product name has been reused', async () => {
+        const productId = '000000000000000000000001';
+        const previous = { group: 'Food', name: 'Rice', productId, year: 21, removing: true };
+        const renamed = { group: 'Pantry', name: 'Brown rice', id: productId, years: [{ year: 21 }] };
+        const replacement = { group: 'Food', name: 'Rice', id: '000000000000000000000002', years: [{ year: 21 }] };
+        const { promise, reject } = Promise.withResolvers<void>();
+        vi.mocked(setProductRemovingAction).mockReturnValueOnce(promise);
+        const { client, wrapper } = mockQuery({ products: [replacement, renamed] });
+        const { result } = renderHook(useSubject, { wrapper });
+        let mutation!: Promise<void>;
+        act(() => {
+            mutation = result.current.mutate(previous);
+        });
+
+        expect(setProductRemovingAction).toHaveBeenCalledExactlyOnceWith(previous);
+        expect(client.getQueryData(CATALOG_KEYS.products)).toStrictEqual([
+            replacement,
+            { ...renamed, years: [{ year: 21, removing: true }] },
+        ]);
+
+        await act(async () => {
+            reject(new Error('Request failed'));
+            await mutation;
+        });
+
+        expect(client.getQueryData(CATALOG_KEYS.products)).toStrictEqual([replacement, renamed]);
+    });
+
     it('keeps another year update when an earlier mutation fails', async () => {
         let rejectFirst!: (error: Error) => void;
         vi.mocked(setProductRemovingAction)

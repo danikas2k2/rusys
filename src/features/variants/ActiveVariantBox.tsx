@@ -29,7 +29,8 @@ export function ActiveVariantBox() {
         if (!activeData) {
             return;
         }
-        await deleteVariant({ group: activeData.group, variant: activeData.variant });
+        const { group, variant, id, groupId } = activeData;
+        await deleteVariant({ group, variant, id, groupId });
         setRemoving(false);
         handleClose();
     }, [activeData, deleteVariant, handleClose]);

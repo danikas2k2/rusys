@@ -29,7 +29,7 @@ export function ActiveGroupBox() {
         if (!activeData) {
             return;
         }
-        await deleteGroup({ group: activeData.group });
+        await deleteGroup({ group: activeData.group, id: activeData.id });
         setRemoving(false);
         handleClose();
     }, [activeData, deleteGroup, handleClose]);

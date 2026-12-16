@@ -1,6 +1,7 @@
 import {
     Accordion,
     ActionIcon,
+    Alert,
     Badge,
     Button,
     Checkbox,
@@ -38,7 +39,7 @@ import {
     UpdateIcon,
 } from '@icons';
 
-import { getCombinedAmounts, getVariantAmount } from '~/common/utils/amounts';
+import { addVariantAmount, getCombinedAmounts, getVariantAmount } from '~/common/utils/amounts';
 import { formatDateOnly, getExpiryStatus, parseDateOnly } from '~/common/utils/expiry';
 import { ChangeBadge } from '~/components/amounts/ChangeBadge';
 import { VariantAvatar } from '~/components/amounts/VariantAvatar';
@@ -58,14 +59,24 @@ import { VariantImagePicker } from '~/features/products/VariantImagePicker';
 import { VariantBox } from '~/features/variants/VariantBox';
 import { useLabels } from '~/lib/hooks/useLabels';
 import { trackFaroEvent } from '~/lib/observability/faro';
+import { getErrorMessage } from '~/lib/utils/errors';
 import { prefersReducedMotion } from '~/lib/utils/motion';
-import type { ProductAmounts, VariantAmount } from '~/schema';
+import { SchemaError, type ProductAmounts, type VariantAmount } from '~/schema';
 import { useProducts } from '~/store/products';
-import { useGroupVariantComparator, useGroupVariantNames } from '~/store/variants';
+import { useGroupVariantComparator, useGroupVariantNames, useGroupVariants } from '~/store/variants';
 
 import './AmountVariantsTab.css';
 
 const ZERO_DELTA: VariantDelta = { updated: 0, consumed: 0, recycled: 0 };
+const VARIANT_ID_PREFIX = ':id:';
+
+function variantKey({ variant, variantId }: Pick<VariantAmount, 'variant' | 'variantId'>): string {
+    return variantId ? `${VARIANT_ID_PREFIX}${variantId}` : variant;
+}
+
+function keyStockRows(rows: readonly VariantAmount[]): VariantAmount[] {
+    return rows.map((row) => ({ ...row, variant: variantKey(row) }));
+}
 
 // A row is plain, suspicious, home, or dated - mutually exclusive. `VariantAmount`'s type shape
 // doesn't enforce this itself; toKey/fromKey simply never emit more than one suffix per row.
@@ -140,16 +151,21 @@ export function AmountVariantsTab({
     const [loading, setLoading] = useState(false);
 
     const activeData = useDeferredValue(active?.data);
-    const group = activeData?.group ?? '';
-    const name = activeData?.name ?? '';
+    const productId = activeData?.productId;
     const year = activeData?.year ?? 0;
     const amounts = activeData?.amounts;
 
     const activeProduct = useMemo(
         () =>
-            activeData ? products.find((p) => p.group === activeData.group && p.name === activeData.name) : undefined,
-        [activeData, products]
+            activeData
+                ? products.find((p) =>
+                      productId ? p.id === productId : p.group === activeData.group && p.name === activeData.name
+                  )
+                : undefined,
+        [activeData, productId, products]
     );
+    const group = activeProduct?.group ?? activeData?.group ?? '';
+    const name = activeProduct?.name ?? activeData?.name ?? '';
 
     const liveAmounts = useMemo(
         () =>
@@ -167,15 +183,46 @@ export function AmountVariantsTab({
     const canRedo = redoCount > 0;
 
     const allVariants = useGroupVariantNames(group);
-    const compareVariants = useGroupVariantComparator(group);
+    const catalogVariants = useGroupVariants(group);
+    const compareVariantLabels = useGroupVariantComparator(group);
+    const referencesByKey = useMemo(() => {
+        const byKey = new Map<string, Pick<VariantAmount, 'variant' | 'variantId'>>();
+        for (const { variant, variantId } of [...(amounts ?? []), ...(liveAmounts ?? [])]) {
+            const reference = { variant, variantId };
+            byKey.set(variantKey(reference), reference);
+        }
+        for (const { id, variant } of catalogVariants) {
+            const reference = { variant, variantId: id };
+            byKey.set(variantKey(reference), reference);
+        }
+        return byKey;
+    }, [amounts, liveAmounts, catalogVariants]);
+    const idsByLabel = useMemo(
+        () => new Map(catalogVariants.map(({ variant, id }) => [variant, id])),
+        [catalogVariants]
+    );
+    const resolveVariant = useCallback(
+        (key: string) => {
+            const variantId = key.startsWith(VARIANT_ID_PREFIX) ? key.slice(VARIANT_ID_PREFIX.length) : undefined;
+            const variant = referencesByKey.get(key)?.variant ?? variantId ?? key;
+            return { variant, ...(variantId ? { variantId } : {}) };
+        },
+        [referencesByKey]
+    );
+    const compareVariants = useCallback(
+        (a: string, b: string) => compareVariantLabels(resolveVariant(a).variant, resolveVariant(b).variant),
+        [compareVariantLabels, resolveVariant]
+    );
+    const keyedLiveAmounts = useMemo(() => keyStockRows(liveAmounts ?? []), [liveAmounts]);
 
-    const presentKeys = useMemo(() => {
-        const current = liveAmounts ?? amounts;
-        return (
-            current?.filter((a) => a.amount > 0).map((a) => toKey(a.variant, !!a.suspicious, !!a.home, a.expiresAt)) ??
-            []
-        ).toSorted((a, b) => compareKeys(a, b, compareVariants));
-    }, [liveAmounts, amounts, compareVariants]);
+    const presentKeys = useMemo(
+        () =>
+            keyedLiveAmounts
+                .filter((a) => a.amount > 0)
+                .map((a) => toKey(a.variant, !!a.suspicious, !!a.home, a.expiresAt))
+                .toSorted((a, b) => compareKeys(a, b, compareVariants)),
+        [keyedLiveAmounts, compareVariants]
+    );
 
     const [extraKeys, setExtraKeys] = useState<string[]>([]);
     const [deltasByYear, setDeltasByYear] = useState<Record<number, Record<string, VariantDelta>>>({});
@@ -202,11 +249,11 @@ export function AmountVariantsTab({
                 return (
                     extraKeys.includes(k) ||
                     !!allDeltas[k] ||
-                    getVariantAmount(liveAmounts ?? amounts, variant, suspicious, home, expiresAt) > 0
+                    getVariantAmount(keyedLiveAmounts, variant, suspicious, home, expiresAt) > 0
                 );
             })
             .toSorted((a, b) => compareKeys(a, b, compareVariants));
-    }, [compareVariants, extraKeys, presentKeys, liveAmounts, amounts, allDeltas]);
+    }, [compareVariants, extraKeys, presentKeys, keyedLiveAmounts, allDeltas]);
 
     const datedCountByVariant = useMemo(() => {
         const counts = new Map<string, number>();
@@ -220,14 +267,17 @@ export function AmountVariantsTab({
     }, [visibleKeys]);
 
     const unusedVariants = useMemo(
-        () => allVariants.filter((v) => !visibleKeys.includes(v)),
-        [allVariants, visibleKeys]
+        () =>
+            allVariants
+                .map((variant) => variantKey({ variant, variantId: idsByLabel.get(variant) }))
+                .filter((key) => !visibleKeys.includes(key)),
+        [allVariants, idsByLabel, visibleKeys]
     );
 
     const [expandedKey, setExpandedKey] = useState<string | null>(null);
     const [comment, setComment] = useState('');
     const [moving, setMoving] = useState(false);
-    const [movingKeys, setMovingKeys] = useState<string[]>([]);
+    const [movingSelection, setMovingSelection] = useState<Record<string, VariantAmount>>({});
 
     useEffect(() => {
         const container = scrollContainerRef?.current ?? listRef.current;
@@ -239,7 +289,7 @@ export function AmountVariantsTab({
             if (focused?.matches('input, textarea') && container.contains(focused)) {
                 return;
             }
-            const item = container.querySelector<HTMLElement>(`[data-amount-variant-key="${CSS.escape(expandedKey)}"]`);
+            const item = container.querySelector<HTMLElement>(`[data-amount-variant-row="${CSS.escape(expandedKey)}"]`);
             if (!item) {
                 return;
             }
@@ -271,14 +321,15 @@ export function AmountVariantsTab({
     const [addingVariant, setAddingVariant] = useState(false);
     const handleAddVariantOpen = useCallback(() => setAddingVariant(true), []);
     const handleAddVariantClose = useCallback(
-        (_newGroup?: string, newVariant?: string) => {
+        (_newGroup?: string, newVariant?: string, variantId?: string) => {
             setAddingVariant(false);
             if (newVariant) {
-                setExtraKeys((prev) => [...prev, newVariant]);
-                setExpandedKey(newVariant);
+                const key = variantKey({ variant: newVariant, variantId: variantId ?? idsByLabel.get(newVariant) });
+                setExtraKeys((prev) => [...prev, key]);
+                setExpandedKey(key);
             }
         },
-        [setExpandedKey]
+        [idsByLabel, setExpandedKey]
     );
     const handleAddVariantAfterClose = useCallback(() => setAddingVariant(false), []);
 
@@ -380,33 +431,83 @@ export function AmountVariantsTab({
             prevYearRef.current = year;
             setExpandedKey(null);
             setExtraKeys([]);
+            setMovingSelection({});
+            setMoving(false);
         }
     }, [year]);
 
-    const handleUpdate = useCallback(async () => {
-        const requests = Object.entries(deltasByYear)
-            .map(([editYear, entries]) => {
-                const changes: VariantAmount[] = [];
-                for (const [key, deltas] of Object.entries(entries)) {
-                    const { variant, suspicious, home, expiresAt } = fromKey(key);
-                    const flags = {
-                        ...(suspicious ? { suspicious } : {}),
-                        ...(home ? { home } : {}),
-                        ...(expiresAt ? { expiresAt } : {}),
+    const requests = useMemo(
+        () =>
+            Object.entries(deltasByYear)
+                .map(([editYear, entries]) => {
+                    const changes: VariantAmount[] = [];
+                    for (const [key, deltas] of Object.entries(entries)) {
+                        const { variant: keyVariant, suspicious, home, expiresAt } = fromKey(key);
+                        const variant = resolveVariant(keyVariant);
+                        const flags = {
+                            ...variant,
+                            ...(suspicious ? { suspicious } : {}),
+                            ...(home ? { home } : {}),
+                            ...(expiresAt ? { expiresAt } : {}),
+                        };
+                        if (deltas.updated !== 0) {
+                            changes.push({ amount: deltas.updated, ...flags });
+                        }
+                        if (deltas.consumed !== 0) {
+                            changes.push({ amount: deltas.consumed, recycled: false, ...flags });
+                        }
+                        if (deltas.recycled !== 0) {
+                            changes.push({ amount: deltas.recycled, recycled: true, ...flags });
+                        }
+                    }
+                    return {
+                        group,
+                        name,
+                        ...(productId ? { productId } : {}),
+                        year: Number(editYear),
+                        amounts: changes,
+                        comment: comment || undefined,
                     };
-                    if (deltas.updated !== 0) {
-                        changes.push({ variant, amount: deltas.updated, ...flags });
-                    }
-                    if (deltas.consumed !== 0) {
-                        changes.push({ variant, amount: deltas.consumed, recycled: false, ...flags });
-                    }
-                    if (deltas.recycled !== 0) {
-                        changes.push({ variant, amount: deltas.recycled, recycled: true, ...flags });
-                    }
+                })
+                .filter((request) => request.amounts.length > 0),
+        [deltasByYear, group, name, productId, comment, resolveVariant]
+    );
+    const insufficient =
+        (!!productId && !activeProduct) ||
+        requests.some((request) => {
+            const current =
+                request.year === year
+                    ? keyedLiveAmounts
+                    : activeProduct?.years?.find((entry) => entry.year === request.year)?.amounts;
+            if (!current && !activeProduct) {
+                return false;
+            }
+            const changes = keyStockRows(request.amounts);
+            let balance = changes
+                .filter(({ amount }) => amount > 0)
+                .reduce(addVariantAmount, request.year === year ? (current ?? []) : keyStockRows(current ?? []));
+            return changes.some((change) => {
+                if (change.amount >= 0) {
+                    return false;
                 }
-                return { group, name, year: Number(editYear), amounts: changes, comment: comment || undefined };
-            })
-            .filter((request) => request.amounts.length > 0);
+                const available = getVariantAmount(
+                    balance,
+                    change.variant,
+                    change.suspicious,
+                    change.home,
+                    change.expiresAt
+                );
+                balance = addVariantAmount(balance, change);
+                return available < -change.amount;
+            });
+        });
+    const [stockConflict, setStockConflict] = useState(false);
+
+    const handleUpdate = useCallback(async () => {
+        if (insufficient || submitting) {
+            return;
+        }
+        setStockConflict(false);
         if (activeData) {
             trackFaroEvent('form_submitted', { form: 'amount' });
             setSubmitting(true);
@@ -414,7 +515,7 @@ export function AmountVariantsTab({
             const loadingTimeout = setTimeout(() => setLoading(true), 300);
             setUpdating(activeData, true);
             try {
-                await updateProduct(requests.length === 1 ? requests[0] : requests);
+                await updateProduct(requests.length === 1 ? requests[0] : requests, true);
                 trackFaroEvent('form_result', { form: 'amount', result: 'success' });
                 setDeltasByYear({});
                 setComment('');
@@ -423,7 +524,11 @@ export function AmountVariantsTab({
                 onClose?.();
             } catch (error) {
                 trackFaroEvent('form_result', { form: 'amount', result: 'error' });
-                throw error;
+                if (getErrorMessage(error) === SchemaError.ConcurrentEdit) {
+                    setStockConflict(true);
+                } else {
+                    throw error;
+                }
             } finally {
                 clearTimeout(loadingTimeout);
                 setUpdating(activeData, false);
@@ -433,11 +538,10 @@ export function AmountVariantsTab({
             }
         }
     }, [
-        deltasByYear,
+        requests,
+        insufficient,
+        submitting,
         activeData,
-        group,
-        name,
-        comment,
         setUpdating,
         updateProduct,
         setExpandedKey,
@@ -451,26 +555,30 @@ export function AmountVariantsTab({
         setAllDeltas({});
         setExpandedKey(null);
         setUpdating(activeData!, true);
-        await undoProduct({ group, name, year }).finally(() => setUpdating(activeData!, false));
-    }, [activeData, group, name, year, setUpdating, undoProduct, setExpandedKey, setAllDeltas]);
+        await undoProduct({ group, name, year, ...(productId ? { productId } : {}) }).finally(() =>
+            setUpdating(activeData!, false)
+        );
+    }, [activeData, group, name, productId, year, setUpdating, undoProduct, setExpandedKey, setAllDeltas]);
 
     const handleRedo = useCallback(async (): Promise<void> => {
         setAllDeltas({});
         setExpandedKey(null);
         setUpdating(activeData!, true);
-        await redoProduct({ group, name, year }).finally(() => setUpdating(activeData!, false));
-    }, [activeData, group, name, year, setUpdating, redoProduct, setExpandedKey, setAllDeltas]);
+        await redoProduct({ group, name, year, ...(productId ? { productId } : {}) }).finally(() =>
+            setUpdating(activeData!, false)
+        );
+    }, [activeData, group, name, productId, year, setUpdating, redoProduct, setExpandedKey, setAllDeltas]);
 
     const handleMoveStart = useCallback(() => {
         startTransition(() => {
             setExpandedKey(null);
-            setMovingKeys([]);
+            setMovingSelection({});
             setMoving(true);
         });
     }, [setExpandedKey]);
     const handleMoveCancel = useCallback(() => {
         startTransition(() => {
-            setMovingKeys([]);
+            setMovingSelection({});
             setMoving(false);
         });
     }, []);
@@ -478,13 +586,28 @@ export function AmountVariantsTab({
         (key: string) => {
             trackFaroEvent('checkbox_changed', {
                 control: 'selection',
-                state: movingKeys.includes(key) ? 'unchecked' : 'checked',
+                state: !!movingSelection[key] ? 'unchecked' : 'checked',
             });
-            setMovingKeys((current) =>
-                current.includes(key) ? current.filter((entry) => entry !== key) : [...current, key]
-            );
+            const { variant, suspicious, home, expiresAt } = fromKey(key);
+            const amount = getVariantAmount(keyedLiveAmounts, variant, suspicious, home, expiresAt);
+            setMovingSelection((current) => {
+                if (current[key]) {
+                    const { [key]: _removed, ...remaining } = current;
+                    return remaining;
+                }
+                return {
+                    ...current,
+                    [key]: {
+                        ...resolveVariant(variant),
+                        amount,
+                        ...(suspicious ? { suspicious } : {}),
+                        ...(home ? { home } : {}),
+                        ...(expiresAt ? { expiresAt } : {}),
+                    },
+                };
+            });
         },
-        [movingKeys]
+        [keyedLiveAmounts, movingSelection, resolveVariant]
     );
     const handleExpandChange = useCallback((key: string | null) => {
         // Accordion animates its height itself. A view transition would also snapshot
@@ -493,23 +616,14 @@ export function AmountVariantsTab({
     }, []);
     const handleMoved = useCallback(() => {
         startTransition(() => {
-            setMovingKeys([]);
+            setMovingSelection({});
             setMoving(false);
         });
     }, []);
-    const movingAmounts = useMemo(
-        () =>
-            movingKeys.map((key) => {
-                const { variant, suspicious, home, expiresAt } = fromKey(key);
-                return {
-                    variant,
-                    amount: getVariantAmount(liveAmounts, variant, suspicious, home, expiresAt),
-                    ...(suspicious ? { suspicious } : {}),
-                    ...(home ? { home } : {}),
-                    ...(expiresAt ? { expiresAt } : {}),
-                };
-            }),
-        [liveAmounts, movingKeys]
+    const movingAmounts = Object.values(movingSelection);
+    const moveUnavailable = movingAmounts.some(
+        (row) =>
+            getVariantAmount(keyedLiveAmounts, variantKey(row), row.suspicious, row.home, row.expiresAt) < row.amount
     );
 
     const actions = moving ? null : (canUndo || canRedo) && !expandedKey && !hasChanges ? (
@@ -561,7 +675,7 @@ export function AmountVariantsTab({
                 size="sm"
                 leftSection={<UpdateIcon size={16} />}
                 onClick={handleUpdate}
-                disabled={!hasChanges || submitting}
+                disabled={!hasChanges || submitting || insufficient}
                 loading={loading}
             >
                 <Label>Update</Label>
@@ -580,6 +694,15 @@ export function AmountVariantsTab({
     return (
         <>
             <Stack className="amount-variants-tab" gap="sm">
+                {hasChanges && (insufficient || stockConflict) && (
+                    <Alert color="yellow" role="alert">
+                        <Label>
+                            {insufficient
+                                ? 'There is less stock available now. Adjust the quantities to save your changes.'
+                                : SchemaError.ConcurrentEdit}
+                        </Label>
+                    </Alert>
+                )}
                 <div className="amount-variants-list" ref={listRef}>
                     <Accordion
                         value={moving ? null : expandedKey}
@@ -588,15 +711,22 @@ export function AmountVariantsTab({
                         chevron={null}
                     >
                         {visibleKeys.map((key) => {
-                            const { variant, suspicious, home, expiresAt } = fromKey(key);
+                            const { variant: keyVariant, suspicious, home, expiresAt } = fromKey(key);
+                            const { variant, variantId } = resolveVariant(keyVariant);
                             const variantDelta = allDeltas[key] ?? ZERO_DELTA;
                             const totalDelta = variantDelta.updated + variantDelta.consumed + variantDelta.recycled;
                             const totalChanges =
                                 !!variantDelta.updated || !!variantDelta.consumed || !!variantDelta.recycled;
-                            const baseAmount = getVariantAmount(liveAmounts, variant, suspicious, home, expiresAt);
+                            const baseAmount = getVariantAmount(
+                                keyedLiveAmounts,
+                                keyVariant,
+                                suspicious,
+                                home,
+                                expiresAt
+                            );
                             const displayAmount = baseAmount + totalDelta;
-                            const hasSuspicious = visibleKeys.includes(toKey(variant, true));
-                            const hasHome = visibleKeys.includes(toKey(variant, false, true));
+                            const hasSuspicious = visibleKeys.includes(toKey(keyVariant, true));
+                            const hasHome = visibleKeys.includes(toKey(keyVariant, false, true));
                             const variantImage = activeProduct?.variantImages?.[variant];
                             const expiryStatus = expiresAt
                                 ? getExpiryStatus(expiresAt, now, activeProduct?.expiryToleranceDays)
@@ -609,13 +739,14 @@ export function AmountVariantsTab({
                                     : expiryStatus === 'soon'
                                       ? ExpiringSoonIcon
                                       : DatedIcon;
-                            const datedCount = datedCountByVariant.get(variant) ?? 0;
+                            const datedCount = datedCountByVariant.get(keyVariant) ?? 0;
 
                             return (
                                 <ViewTransition update="amount-variant-update" default="none" key={key}>
                                     <Accordion.Item
                                         value={key}
-                                        data-amount-variant-key={key}
+                                        data-amount-variant-key={toKey(variant, suspicious, home, expiresAt)}
+                                        data-amount-variant-row={key}
                                         data-suspicious={suspicious || undefined}
                                         data-home={home || undefined}
                                         data-expires={expiryStatus || undefined}
@@ -630,7 +761,7 @@ export function AmountVariantsTab({
                                                             default="none"
                                                         >
                                                             <Checkbox
-                                                                checked={movingKeys.includes(key)}
+                                                                checked={!!movingSelection[key]}
                                                                 onChange={() => handleMoveToggle(key)}
                                                                 onClick={(event) => event.stopPropagation()}
                                                                 aria-label={_('Select variant')}
@@ -686,20 +817,22 @@ export function AmountVariantsTab({
                                                 onCommentChange={setComment}
                                                 onAddSuspicious={
                                                     isPlain && !hasSuspicious
-                                                        ? () => handleAddSuspicious(variant)
+                                                        ? () => handleAddSuspicious(keyVariant)
                                                         : undefined
                                                 }
                                                 onAddHome={
-                                                    isPlain && !hasHome ? () => handleAddHome(variant) : undefined
+                                                    isPlain && !hasHome ? () => handleAddHome(keyVariant) : undefined
                                                 }
                                                 onAddExpiry={
-                                                    isPlain ? (value) => handlePickExpiry(variant, value) : undefined
+                                                    isPlain ? (value) => handlePickExpiry(keyVariant, value) : undefined
                                                 }
                                             >
                                                 <VariantImagePicker
                                                     group={group}
                                                     name={name}
+                                                    productId={productId}
                                                     variant={variant}
+                                                    variantId={variantId}
                                                     image={variantImage}
                                                 />
                                             </AmountExpanded>
@@ -716,8 +849,10 @@ export function AmountVariantsTab({
                         <MoveVariantsBox
                             group={group}
                             name={name}
+                            productId={productId}
                             year={year}
                             amounts={movingAmounts}
+                            stockChanged={moveUnavailable}
                             onCancel={handleMoveCancel}
                             onMoved={handleMoved}
                         />
@@ -725,7 +860,7 @@ export function AmountVariantsTab({
                         <Select
                             placeholder={_('Select variant')}
                             data={[
-                                ...unusedVariants.map((v) => ({ value: v, label: v })),
+                                ...unusedVariants.map((key) => ({ value: key, label: resolveVariant(key).variant })),
                                 { value: '', label: _('New variant') },
                             ]}
                             value={null}
@@ -738,7 +873,7 @@ export function AmountVariantsTab({
                                     </Group>
                                 ) : (
                                     <Group gap={6} wrap="nowrap">
-                                        <VariantAvatar group={group} variant={option.value} />
+                                        <VariantAvatar group={group} variant={option.label} />
                                         <Text>
                                             <VariantTitle group={group} variant={option.label} />
                                         </Text>
@@ -757,6 +892,8 @@ export function AmountVariantsTab({
             <VariantBox
                 opened={addingVariant}
                 group={group}
+                groupId={activeProduct?.groupId}
+                lockGroup
                 onClose={handleAddVariantClose}
                 onAfterClose={handleAddVariantAfterClose}
             />

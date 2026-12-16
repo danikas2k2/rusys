@@ -6,6 +6,7 @@ const empty = async () => [];
 
 export const getProductsAction = async () => ({ products: [], summary: [], years: [], groups: [], variants: [] });
 export const addProductAction = noop;
+export const editProductAction = noop;
 export const deleteProductAction = noop;
 export const renameProductAction = noop;
 export const moveProductAction = noop;

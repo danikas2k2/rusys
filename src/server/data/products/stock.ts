@@ -1,11 +1,10 @@
-import type { AnyBulkWriteOperation, ClientSession, Filter, WithId } from 'mongodb';
+import { ObjectId, type AnyBulkWriteOperation, type ClientSession, type Filter, type WithId } from 'mongodb';
 
 import { addVariantAmount, getCombinedAmounts, getVariantAmount } from '~/common/utils/amounts';
 import type {
     ApplyReview,
     History,
     MoveConsumedToRecycled,
-    Product,
     ProductYearIdentity,
     SetAmounts,
     SetProductMissing,
@@ -14,7 +13,20 @@ import type {
     Update,
     VariantAmount,
 } from '~/schema';
+import { CatalogConflict } from '~/server/data/catalogConflict';
+import { findGroupId, findVariantIds } from '~/server/data/catalogReferences';
 import { buildHistoryPipeline } from '~/server/data/history';
+import {
+    fromStoredAmount,
+    fromStoredYear,
+    productDisplayStages,
+    productFilter,
+    productRequestFilter,
+    storedProducts,
+    toStoredAmount,
+    toStoredHistory,
+    type StoredProduct,
+} from '~/server/data/productStorage';
 import { assertSuccess, hasEffect } from '~/server/data/utils';
 import { copyVariants } from '~/server/data/variants';
 import { db } from '~/server/db';
@@ -44,26 +56,94 @@ function combineStockRows(rows: readonly VariantAmount[]): VariantAmount[] {
     return [...combined.values()];
 }
 
+type ResolvedStockAmount = VariantAmount & { variantId: string };
+
+async function resolveStockAmounts(
+    groupId: string,
+    rows: readonly VariantAmount[],
+    session: ClientSession
+): Promise<ResolvedStockAmount[] | undefined> {
+    const names = [...new Set(rows.flatMap(({ variant, variantId }) => (variantId ? [] : [variant])))];
+    const labelsByName = names.length ? await findVariantIds(groupId, names, session, true) : new Map<string, string>();
+    const ids = [...new Set(rows.flatMap(({ variantId }) => (variantId ? [variantId] : [])))];
+    const variantsById = new Map<string, string>();
+    if (ids.length) {
+        const variants = await (
+            await db()
+        )
+            .collection<{ variant: string; groupId: string }>('variants')
+            .find({ groupId, _id: { $in: ids.map((id) => new ObjectId(id)) } }, { projection: { variant: 1 }, session })
+            .toArray();
+        for (const { _id, variant } of variants) {
+            variantsById.set(String(_id), variant);
+        }
+    }
+
+    const resolved: ResolvedStockAmount[] = [];
+    for (const row of rows) {
+        const id = row.variantId ?? labelsByName.get(row.variant);
+        const name = row.variantId ? variantsById.get(row.variantId) : row.variant;
+        if (!id || !name) {
+            return undefined;
+        }
+        resolved.push({ ...row, variant: name, variantId: id });
+    }
+    return resolved;
+}
+
+async function activeGroupName(id: string, session: ClientSession): Promise<string | undefined> {
+    const group = await (
+        await db()
+    )
+        .collection<{ group: string; archivedAt?: number }>('groups')
+        .findOne({ _id: new ObjectId(id), archivedAt: { $exists: false } }, { projection: { group: 1 }, session });
+    return group?.group;
+}
+
 export async function setAmounts(
-    { group, name, year, amounts: changes, comment }: SetAmounts,
+    { group, name, productId, year, amounts: requested, comment }: SetAmounts,
     user: string | undefined,
     session: ClientSession,
-    mergePrevious = false
+    mergePrevious = false,
+    edit = false
 ): Promise<boolean> {
-    if (!group || !name || !changes?.length) {
+    if (!group || !name || !requested?.length) {
         return false;
     }
-    const filter: Filter<Product> = { group, name };
-    const operations: AnyBulkWriteOperation<Product>[] = [];
-
-    const col = (await db()).collection<Product>('products');
-    const product = await col.findOne<Pick<Product, 'years' | 'missing' | 'updates'>>(filter, {
-        projection: { years: 1, missing: 1, updates: 1 },
+    const source = productId
+        ? { _id: new ObjectId(productId) }
+        : { groupId: (await findGroupId(group, session, !edit)) ?? '', name };
+    const filter = { ...source, ...((edit || productId) && { archivedAt: { $exists: false } }) };
+    const operations: AnyBulkWriteOperation<StoredProduct>[] = [];
+    const col = await storedProducts();
+    const product = await col.findOne(filter, {
+        projection: { groupId: 1, years: 1, missing: 1, updates: 1 },
         session,
     });
+    if (!product || (productId && !(await activeGroupName(product.groupId, session)))) {
+        if (edit) {
+            throw new CatalogConflict();
+        }
+        return false;
+    }
+    const resolved = await resolveStockAmounts(product.groupId, requested, session);
+    if (!resolved) {
+        if (edit) {
+            throw new CatalogConflict();
+        }
+        return false;
+    }
+    if (edit) {
+        const additions = [...new Set(resolved.filter(hasAmount).map(({ variant }) => variant))];
+        if (additions.length && (await findVariantIds(product.groupId, additions, session)).size !== additions.length) {
+            throw new CatalogConflict();
+        }
+    }
+    const changes = resolved.map(({ variantId: id, ...row }) => ({ ...row, variant: id }));
+    const currentYears = product.years?.map(fromStoredYear);
     const amounts = year
-        ? combineStockRows(product?.years?.find((y) => y.year === year)?.amounts ?? [])
-        : (getCombinedAmounts(product?.years) ?? []);
+        ? combineStockRows(currentYears?.find((y) => y.year === year)?.amounts ?? [])
+        : (getCombinedAmounts(currentYears) ?? []);
 
     // Additions in the same edit are available to all its removals. Competing removals
     // use the remaining balance in request order so each history line records what it took.
@@ -79,6 +159,9 @@ export async function setAmounts(
                       Math.max(0, getVariantAmount(balances, variant, suspicious, home, expiresAt))
                   )
                 : change.amount;
+        if (edit && amount !== change.amount) {
+            throw new CatalogConflict();
+        }
         if (!amount) {
             continue;
         }
@@ -106,12 +189,11 @@ export async function setAmounts(
     if (!historyAmounts.length || (!amounts.length && !updates.length)) {
         return false;
     }
-
     const newEntry = {
         time: Date.now(),
         user,
         ...(comment ? { comment } : {}),
-        years: [{ year, amounts: historyAmounts }],
+        years: [{ year, amounts: historyAmounts.map(toStoredAmount) }],
     };
     const previousUpdates = product?.updates ?? [];
     const previousEntry = previousUpdates.at(-1);
@@ -134,18 +216,20 @@ export async function setAmounts(
             },
         });
     } else if (!amounts.length) {
-        operations.push({ updateOne: { filter, update: { $push: { years: { year, amounts: updates } } } } });
+        operations.push({
+            updateOne: { filter, update: { $push: { years: { year, amounts: updates.map(toStoredAmount) } } } },
+        });
     } else {
         operations.push({
             updateOne: year
                 ? {
                       filter,
-                      update: { $set: { 'years.$[y].amounts': updates } },
+                      update: { $set: { 'years.$[y].amounts': updates.map(toStoredAmount) } },
                       arrayFilters: [{ 'y.year': year }],
                   }
                 : {
                       filter,
-                      update: { $set: { years: [{ year, amounts: updates }] } },
+                      update: { $set: { years: [{ year, amounts: updates.map(toStoredAmount) }] } },
                   },
         });
     }
@@ -158,7 +242,7 @@ export async function setAmounts(
     // clear all other empty years
     operations.push({
         updateOne: {
-            filter: { group, name, years: { $size: 0 } },
+            filter: { ...filter, years: { $size: 0 } },
             update: { $unset: { years: 1, missing: 1 } },
         },
     });
@@ -168,7 +252,7 @@ export async function setAmounts(
 
 /** Moves stock rows between products, preserving their flags and creating missing target-group variants. */
 export async function transferAmounts(
-    { group, name, year, targetGroup, targetName, amounts, comment }: TransferAmounts,
+    { group, name, productId, year, targetGroup, targetName, targetProductId, amounts, comment }: TransferAmounts,
     user: string | undefined,
     session: ClientSession
 ): Promise<boolean> {
@@ -177,7 +261,7 @@ export async function transferAmounts(
         !name ||
         !targetGroup ||
         !targetName ||
-        (group === targetGroup && name === targetName) ||
+        (!productId && !targetProductId && group === targetGroup && name === targetName) ||
         !amounts.length
     ) {
         return false;
@@ -185,18 +269,50 @@ export async function transferAmounts(
     if (amounts.some((amount) => !amount.variant || !(amount.amount > 0))) {
         return false;
     }
-    // A client normally submits one row per variant key, but combine duplicate rows before
-    // validating the balance so an API request cannot transfer more than the source holds.
-    const requested = amounts.reduce(addVariantAmount, [] as readonly VariantAmount[]);
-
-    const col = (await db()).collection<Product>('products');
-    const source = await col.findOne({ group, name }, { projection: { years: 1 }, session });
-    const target = await col.findOne({ group: targetGroup, name: targetName }, { projection: { _id: 1 }, session });
+    const guarded = !!(productId || targetProductId);
+    const unavailable = () => {
+        if (guarded) {
+            throw new CatalogConflict();
+        }
+        return false;
+    };
+    const col = await storedProducts();
+    const source = await col.findOne(
+        { ...(await productRequestFilter({ group, name, productId }, session)), archivedAt: { $exists: false } },
+        { projection: { years: 1, groupId: 1 }, session }
+    );
+    const target = await col.findOne(
+        {
+            ...(await productRequestFilter(
+                { group: targetGroup, name: targetName, productId: targetProductId },
+                session
+            )),
+            archivedAt: { $exists: false },
+        },
+        { projection: { groupId: 1 }, session }
+    );
     if (!source || !target) {
+        return unavailable();
+    }
+    if (String(source._id) === String(target._id)) {
         return false;
     }
+    const sourceGroup = guarded ? await activeGroupName(source.groupId, session) : group;
+    const destinationGroup = guarded ? await activeGroupName(target.groupId, session) : targetGroup;
+    if (!sourceGroup || !destinationGroup) {
+        return unavailable();
+    }
+    const resolved = await resolveStockAmounts(source.groupId, amounts, session);
+    if (!resolved) {
+        return unavailable();
+    }
+    // Merge duplicate selections before validation, including rows that refer to the same ID with different labels.
+    const requested = resolved
+        .map(({ variantId, ...row }) => ({ ...row, variant: variantId }))
+        .reduce(addVariantAmount, [] as readonly VariantAmount[]);
+    const sourceYears = source.years?.map(fromStoredYear);
     const sourceAmounts =
-        (year ? source.years?.find((entry) => entry.year === year)?.amounts : getCombinedAmounts(source.years)) ?? [];
+        (year ? sourceYears?.find((entry) => entry.year === year)?.amounts : getCombinedAmounts(sourceYears)) ?? [];
     if (
         requested.some(
             (amount) =>
@@ -204,28 +320,48 @@ export async function transferAmounts(
                 amount.amount
         )
     ) {
-        return false;
+        return unavailable();
     }
 
-    if (group !== targetGroup) {
-        await copyVariants(group, targetGroup, [...new Set(requested.map((amount) => amount.variant))], session);
+    const namesById = new Map(resolved.map(({ variantId, variant }) => [variantId, variant]));
+    const labeled = requested.map((row) => ({ ...row, variant: namesById.get(row.variant)!, variantId: row.variant }));
+    const crossGroup = source.groupId !== target.groupId;
+    if (crossGroup) {
+        const variants = [...new Set(labeled.map(({ variant }) => variant))];
+        if (guarded) {
+            await copyVariants(sourceGroup, destinationGroup, variants, session, {
+                groupId: source.groupId,
+                targetGroupId: target.groupId,
+            });
+        } else {
+            await copyVariants(sourceGroup, destinationGroup, variants, session);
+        }
     }
 
-    const removed = requested.map((amount) => ({ ...amount, amount: -amount.amount }));
+    const removed = labeled.map((amount) => ({ ...amount, amount: -amount.amount }));
+    const added = crossGroup ? labeled.map(({ variantId: _sourceVariantId, ...row }) => row) : labeled;
     // MongoDB sessions do not support concurrent operations. Both writes remain atomic because
     // the surrounding transaction commits only after the second one succeeds.
-    const sourceChanged = await setAmounts({ group, name, year, amounts: removed, comment }, user, session);
-    const targetChanged = await setAmounts(
-        { group: targetGroup, name: targetName, year, amounts: requested, comment },
+    const sourceChanged = await setAmounts(
+        { group: sourceGroup, name, productId, year, amounts: removed, comment },
         user,
-        session
+        session,
+        false,
+        guarded
+    );
+    const targetChanged = await setAmounts(
+        { group: destinationGroup, name: targetName, productId: targetProductId, year, amounts: added, comment },
+        user,
+        session,
+        false,
+        guarded
     );
     await assertSuccess(sourceChanged && targetChanged);
     return true;
 }
 
 export async function moveConsumedToRecycled(
-    { group, name, year, variant, amount, flags = {}, sourceSessionId }: MoveConsumedToRecycled,
+    { group, name, productId, year, variant, variantId, amount, flags = {}, sourceSessionId }: MoveConsumedToRecycled,
     user: string | undefined,
     session: ClientSession
 ): Promise<boolean> {
@@ -233,19 +369,28 @@ export async function moveConsumedToRecycled(
         return false;
     }
 
-    const col = (await db()).collection<Product>('products');
-    const source = (await getProductUpdates({ group, name, year }, session)).find(
+    const col = await storedProducts();
+    const source = (await getProductUpdates({ group, name, productId, year }, session)).find(
         (entry) => entry.sessionId === sourceSessionId
     );
     const available = source?.amounts?.find(
         (line) =>
-            line.variant === variant &&
+            (variantId ? line.variantId === variantId : line.variant === variant) &&
             line.recycled === false &&
             !!line.home === !!flags.home &&
             !!line.suspicious === !!flags.suspicious &&
             line.expiresAt === flags.expiresAt
     );
     if (!source || !available || available.amount > -amount) {
+        return false;
+    }
+    const filter = await productRequestFilter({ group, name, productId }, session);
+    const id =
+        available.variantId ??
+        (await findVariantIds((await productFilter(group, name, session)).groupId, [variant], session, true)).get(
+            variant
+        );
+    if (!id) {
         return false;
     }
     // Leaves old history untouched and records the correction as its own update entry (net
@@ -258,15 +403,15 @@ export async function moveConsumedToRecycled(
             {
                 year,
                 amounts: [
-                    cleanupRecycled({ variant, amount, recycled: false, ...flags }),
-                    cleanupRecycled({ variant, amount: -amount, recycled: true, ...flags }),
+                    cleanupRecycled({ variant: id, amount, recycled: false, ...flags }),
+                    cleanupRecycled({ variant: id, amount: -amount, recycled: true, ...flags }),
                 ],
             },
         ],
     };
 
     return col
-        .updateOne({ group, name }, { $push: { updates: newEntry }, $unset: { undates: 1 } }, { session })
+        .updateOne(filter, { $push: { updates: toStoredHistory(newEntry) }, $unset: { undates: 1 } }, { session })
         .then(hasEffect);
 }
 
@@ -275,16 +420,16 @@ function invertAmounts(amounts: readonly VariantAmount[]): VariantAmount[] {
 }
 
 export async function undoProduct(
-    { group, name, year }: ProductYearIdentity,
+    { group, name, productId, year }: ProductYearIdentity,
     session: ClientSession
 ): Promise<boolean> {
     if (!group || !name) {
         return false;
     }
 
-    const filter: Filter<Product> = { group, name };
-    const col = (await db()).collection<Product>('products');
-    const product = await col.findOne<Pick<Product, 'years' | 'updates' | 'undates'>>(filter, {
+    const filter = await productRequestFilter({ group, name, productId }, session);
+    const col = await storedProducts();
+    const product = await col.findOne(filter, {
         projection: { years: 1, updates: 1, undates: 1 },
         session,
     });
@@ -299,17 +444,17 @@ export async function undoProduct(
     const newUpdates = [...updates.slice(0, realIndex), ...updates.slice(realIndex + 1)];
     const newUndates = [...(product?.undates ?? []), entry];
 
-    const operations: AnyBulkWriteOperation<Product>[] = [
+    const operations: AnyBulkWriteOperation<StoredProduct>[] = [
         { updateOne: { filter, update: { $set: { updates: newUpdates, undates: newUndates } } } },
     ];
 
+    const currentYears = product?.years?.map(fromStoredYear);
     // apply inverted amounts to years
     for (const { year: entryYear, amounts: entryAmounts } of entry.years) {
-        const inverted = invertAmounts(entryAmounts);
+        const inverted = invertAmounts(entryAmounts.map(fromStoredAmount));
         const currentAmounts =
-            (entryYear
-                ? product?.years?.find((y) => y.year === entryYear)?.amounts
-                : getCombinedAmounts(product?.years)) ?? [];
+            (entryYear ? currentYears?.find((y) => y.year === entryYear)?.amounts : getCombinedAmounts(currentYears)) ??
+            [];
         const newAmounts = inverted.reduce(addVariantAmount, currentAmounts).filter(hasAmount).map(cleanupRecycled);
 
         if (!newAmounts.length) {
@@ -321,19 +466,22 @@ export async function undoProduct(
             });
         } else if (!currentAmounts.length) {
             operations.push({
-                updateOne: { filter, update: { $push: { years: { year: entryYear, amounts: newAmounts } } } },
+                updateOne: {
+                    filter,
+                    update: { $push: { years: { year: entryYear, amounts: newAmounts.map(toStoredAmount) } } },
+                },
             });
         } else {
             operations.push({
                 updateOne: entryYear
                     ? {
                           filter,
-                          update: { $set: { 'years.$[y].amounts': newAmounts } },
+                          update: { $set: { 'years.$[y].amounts': newAmounts.map(toStoredAmount) } },
                           arrayFilters: [{ 'y.year': entryYear }],
                       }
                     : {
                           filter,
-                          update: { $set: { years: [{ year: entryYear, amounts: newAmounts }] } },
+                          update: { $set: { years: [{ year: entryYear, amounts: newAmounts.map(toStoredAmount) }] } },
                       },
             });
         }
@@ -341,7 +489,7 @@ export async function undoProduct(
 
     operations.push({
         updateOne: {
-            filter: { group, name, years: { $size: 0 } },
+            filter: { ...filter, years: { $size: 0 } },
             update: { $unset: { years: 1, missing: 1 } },
         },
     });
@@ -350,16 +498,16 @@ export async function undoProduct(
 }
 
 export async function redoProduct(
-    { group, name, year }: ProductYearIdentity,
+    { group, name, productId, year }: ProductYearIdentity,
     session: ClientSession
 ): Promise<boolean> {
     if (!group || !name) {
         return false;
     }
 
-    const filter: Filter<Product> = { group, name };
-    const col = (await db()).collection<Product>('products');
-    const product = await col.findOne<Pick<Product, 'years' | 'updates' | 'undates'>>(filter, {
+    const filter = await productRequestFilter({ group, name, productId }, session);
+    const col = await storedProducts();
+    const product = await col.findOne(filter, {
         projection: { years: 1, updates: 1, undates: 1 },
         session,
     });
@@ -374,7 +522,7 @@ export async function redoProduct(
     const newUndates = [...undates.slice(0, realIndex), ...undates.slice(realIndex + 1)];
     const newUpdates = [...(product?.updates ?? []), entry];
 
-    const operations: AnyBulkWriteOperation<Product>[] = [
+    const operations: AnyBulkWriteOperation<StoredProduct>[] = [
         {
             updateOne: {
                 filter,
@@ -385,13 +533,17 @@ export async function redoProduct(
         },
     ];
 
+    const currentYears = product?.years?.map(fromStoredYear);
     // re-apply original amounts to years
     for (const { year: entryYear, amounts: entryAmounts } of entry.years) {
         const currentAmounts =
-            (entryYear
-                ? product?.years?.find((y) => y.year === entryYear)?.amounts
-                : getCombinedAmounts(product?.years)) ?? [];
-        const newAmounts = entryAmounts.reduce(addVariantAmount, currentAmounts).filter(hasAmount).map(cleanupRecycled);
+            (entryYear ? currentYears?.find((y) => y.year === entryYear)?.amounts : getCombinedAmounts(currentYears)) ??
+            [];
+        const newAmounts = entryAmounts
+            .map(fromStoredAmount)
+            .reduce(addVariantAmount, currentAmounts)
+            .filter(hasAmount)
+            .map(cleanupRecycled);
 
         if (!newAmounts.length) {
             operations.push({
@@ -402,19 +554,22 @@ export async function redoProduct(
             });
         } else if (!currentAmounts.length) {
             operations.push({
-                updateOne: { filter, update: { $push: { years: { year: entryYear, amounts: newAmounts } } } },
+                updateOne: {
+                    filter,
+                    update: { $push: { years: { year: entryYear, amounts: newAmounts.map(toStoredAmount) } } },
+                },
             });
         } else {
             operations.push({
                 updateOne: entryYear
                     ? {
                           filter,
-                          update: { $set: { 'years.$[y].amounts': newAmounts } },
+                          update: { $set: { 'years.$[y].amounts': newAmounts.map(toStoredAmount) } },
                           arrayFilters: [{ 'y.year': entryYear }],
                       }
                     : {
                           filter,
-                          update: { $set: { years: [{ year: entryYear, amounts: newAmounts }] } },
+                          update: { $set: { years: [{ year: entryYear, amounts: newAmounts.map(toStoredAmount) }] } },
                       },
             });
         }
@@ -422,7 +577,7 @@ export async function redoProduct(
 
     operations.push({
         updateOne: {
-            filter: { group, name, years: { $size: 0 } },
+            filter: { ...filter, years: { $size: 0 } },
             update: { $unset: { years: 1, missing: 1 } },
         },
     });
@@ -431,16 +586,18 @@ export async function redoProduct(
 }
 
 export async function setRemoving(
-    { group, name, year, removing }: SetProductRemoving,
+    { group, name, productId, year, removing }: SetProductRemoving,
     session: ClientSession
 ): Promise<boolean> {
     if (!group || !name || !year) {
         return false;
     }
-    return (await db())
-        .collection<Product>('products')
+    return (await storedProducts())
         .updateOne(
-            { group, name, 'years.year': year } as Filter<Product>,
+            {
+                ...(await productRequestFilter({ group, name, productId }, session)),
+                'years.year': year,
+            } as Filter<StoredProduct>,
             { [removing ? '$set' : '$unset']: { 'years.$.removing': removing } },
             { session }
         )
@@ -448,15 +605,18 @@ export async function setRemoving(
 }
 
 export async function setMissing(
-    { group, name, missing }: SetProductMissing,
+    { group, name, productId, missing }: SetProductMissing,
     session: ClientSession
 ): Promise<boolean> {
     if (!group || !name) {
         return false;
     }
-    return (await db())
-        .collection('products')
-        .updateOne({ group, name }, { [missing ? '$set' : '$unset']: { missing } }, { session })
+    return (await storedProducts())
+        .updateOne(
+            await productRequestFilter({ group, name, productId }, session),
+            { [missing ? '$set' : '$unset']: { missing } },
+            { session }
+        )
         .then(hasEffect);
 }
 
@@ -464,32 +624,53 @@ export async function setMissingBulk({ updates }: ApplyReview, session: ClientSe
     if (!updates?.length) {
         return false;
     }
-    const operations: AnyBulkWriteOperation<Product>[] = updates.map(({ group, name, missing }) => ({
-        updateOne: {
-            filter: { group, name },
-            update: missing ? { $set: { missing: true } } : { $unset: { missing: 1 } },
-        },
-    }));
-    return (await db()).collection<Product>('products').bulkWrite(operations, { session }).then(hasEffect);
+    const operations: AnyBulkWriteOperation<StoredProduct>[] = [];
+    let identifiedUpdates = 0;
+    for (const update of updates) {
+        const { productId, missing } = update;
+        if (productId) {
+            identifiedUpdates++;
+        }
+        const filter = productId
+            ? { _id: new ObjectId(productId) }
+            : 'group' in update
+              ? await productFilter(update.group, update.name, session)
+              : { groupId: '' };
+        operations.push({
+            updateOne: {
+                filter: { ...filter, archivedAt: { $exists: false } },
+                update: missing ? { $set: { missing: true } } : { $unset: { missing: 1 } },
+            },
+        });
+    }
+    const result = await (await storedProducts()).bulkWrite(operations, { session });
+    if (identifiedUpdates && result.matchedCount !== updates.length) {
+        throw new CatalogConflict();
+    }
+    return identifiedUpdates > 0 || hasEffect(result);
 }
 
 async function getProductHistory(
-    { group, name, year }: ProductYearIdentity,
+    { group, name, productId, year }: ProductYearIdentity,
     field: 'updates' | 'undates',
     session: ClientSession
 ): Promise<History[]> {
-    return (await db())
-        .collection('products')
+    return (await storedProducts())
         .aggregate<WithId<History>>(
-            buildHistoryPipeline(
-                group,
-                name,
-                field,
-                { [`${field}.years`]: { $elemMatch: { year } } },
-                undefined,
-                { $eq: ['$$y.year', year] },
-                field === 'updates'
-            ),
+            [
+                { $match: await productRequestFilter({ group, name, productId }, session) },
+                ...productDisplayStages(!!productId),
+                ...buildHistoryPipeline(
+                    group,
+                    name,
+                    field,
+                    { [`${field}.years`]: { $elemMatch: { year } } },
+                    undefined,
+                    { $eq: ['$$y.year', year] },
+                    field === 'updates',
+                    !productId
+                ),
+            ],
             { session }
         )
         .toArray();

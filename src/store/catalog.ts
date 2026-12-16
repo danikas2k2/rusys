@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 
+import { matchesProduct } from '~/common/catalog';
 import type { InitialAppData } from '~/components/app/initialData';
 import type { Product, Summary } from '~/schema';
 
@@ -16,7 +17,9 @@ function preserveHistory<T extends Product | Summary>(
     incoming: readonly T[]
 ): readonly T[] {
     return incoming.map((item) => {
-        const previous = current?.find((value) => value.group === item.group && value.name === item.name);
+        const previous = current?.find((value) =>
+            matchesProduct(value, { group: item.group, name: item.name, productId: item.id })
+        );
         return previous?.history ? { ...item, history: previous.history } : item;
     });
 }

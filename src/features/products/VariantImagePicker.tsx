@@ -8,11 +8,20 @@ import { useLabels } from '~/lib/hooks/useLabels';
 interface VariantImagePickerProps {
     group: string;
     name: string;
+    productId?: string;
     variant: string;
+    variantId?: string;
     image?: string;
 }
 
-export function VariantImagePicker({ group, name, variant, image }: VariantImagePickerProps): React.ReactElement {
+export function VariantImagePicker({
+    group,
+    name,
+    productId,
+    variant,
+    variantId,
+    image,
+}: VariantImagePickerProps): React.ReactElement {
     const _ = useLabels();
     const setVariantImage = useSetVariantImage();
     const { drop, progress } = useStagedImage(true, () => undefined);
@@ -21,15 +30,30 @@ export function VariantImagePicker({ group, name, variant, image }: VariantImage
         async (dataUrl: string) => {
             const token = await drop(dataUrl);
             if (token) {
-                await setVariantImage({ group, name, variant, image: token });
+                await setVariantImage({
+                    group,
+                    name,
+                    variant,
+                    ...(productId ? { productId } : {}),
+                    ...(variantId ? { variantId } : {}),
+                    image: token,
+                });
             }
         },
-        [group, name, variant, setVariantImage, drop]
+        [group, name, productId, variant, variantId, setVariantImage, drop]
     );
 
     const handleRemove = useCallback(
-        () => setVariantImage({ group, name, variant, image: '' }),
-        [group, name, variant, setVariantImage]
+        () =>
+            setVariantImage({
+                group,
+                name,
+                variant,
+                ...(productId ? { productId } : {}),
+                ...(variantId ? { variantId } : {}),
+                image: '',
+            }),
+        [group, name, productId, variant, variantId, setVariantImage]
     );
 
     return (

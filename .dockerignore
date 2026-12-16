@@ -6,6 +6,7 @@
 !scripts/
 !scripts/postcss/
 !scripts/postcss/**
+!scripts/migrate-catalog.ts
 !scripts/backup/
 !docker/
 !docker/Dockerfile

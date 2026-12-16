@@ -17,9 +17,9 @@ import type {
 } from '~/schema';
 import { getGroups } from '~/server/data/groups';
 import { buildHistoryPipeline, projectRecycleEntries } from '~/server/data/history';
+import { productDisplayStages, productRequestFilter, storedProducts } from '~/server/data/productStorage';
 import { getVariants } from '~/server/data/variants';
 import { getYears } from '~/server/data/years';
-import { db } from '~/server/db';
 
 const SWITCH_MONTH = START_MONTH - 1; // Date#getMonth is zero-based
 
@@ -30,7 +30,7 @@ const SWITCH_MONTH = START_MONTH - 1; // Date#getMonth is zero-based
 const POSITIVE_CONSUMPTION_CUTOFF = new Date('2026-08-01T00:00:00.000Z');
 
 /** Build the card totals from the stock and history already loaded for the catalog. */
-export function summarizeCatalogProduct({ group, name, years, updates }: Product): Summary {
+export function summarizeCatalogProduct({ id, group, name, years, updates }: Product): Summary {
     const amountsByYear = new Map<number, readonly VariantAmount[]>();
     const add = (year: number, amount: VariantAmount) => {
         amountsByYear.set(year, addTypedVariantAmount(amountsByYear.get(year) ?? [], amount));
@@ -63,7 +63,12 @@ export function summarizeCatalogProduct({ group, name, years, updates }: Product
             }
         }
     }
-    return { group, name, years: Array.from(amountsByYear, ([year, amounts]) => ({ year, amounts })) };
+    return {
+        ...(id && { id }),
+        group,
+        name,
+        years: Array.from(amountsByYear, ([year, amounts]) => ({ year, amounts })),
+    };
 }
 
 export const getSummary = async (
@@ -71,13 +76,11 @@ export const getSummary = async (
     session: ClientSession,
     product?: ProductIdentity
 ): Promise<readonly Summary[]> =>
-    await (
-        await db()
-    )
-        .collection('products')
+    (await storedProducts())
         .aggregate<Summary>(
             [
-                ...(product ? [{ $match: { group: product.group, name: product.name } }] : []),
+                ...(product ? [{ $match: await productRequestFilter(product, session) }] : []),
+                ...productDisplayStages(true),
                 { $unwind: '$updates' },
                 ...projectRecycleEntries('updates'),
                 {
@@ -113,12 +116,15 @@ export const getSummary = async (
                 {
                     $lookup: {
                         from: 'variants',
-                        let: { group: '$group', variant: '$updates.years.amounts.variant' },
+                        let: { variantId: '$updates.years.amounts.variantId' },
                         pipeline: [
                             {
                                 $match: {
                                     $expr: {
-                                        $and: [{ $eq: ['$group', '$$group'] }, { $eq: ['$variant', '$$variant'] }],
+                                        $eq: [
+                                            '$_id',
+                                            { $convert: { input: '$$variantId', to: 'objectId', onError: null } },
+                                        ],
                                     },
                                 },
                             },
@@ -240,13 +246,11 @@ export const getSummary = async (
 // Aggregates home balances (positive home amounts in product.years) per variant per year.
 // These are merged into the main summary so the client gets a single unified list.
 const getSummaryHomeBalance = async (session: ClientSession, product?: ProductIdentity): Promise<readonly Summary[]> =>
-    await (
-        await db()
-    )
-        .collection('products')
+    (await storedProducts())
         .aggregate<Summary>(
             [
-                ...(product ? [{ $match: { group: product.group, name: product.name } }] : []),
+                ...(product ? [{ $match: await productRequestFilter(product, session) }] : []),
+                ...productDisplayStages(),
                 { $unwind: '$years' },
                 { $unwind: '$years.amounts' },
                 {
@@ -321,12 +325,25 @@ function mergeSummaries(main: readonly Summary[], home: readonly Summary[]): rea
     return result as unknown as readonly Summary[];
 }
 
-async function getProductMetadata(session: ClientSession): Promise<readonly Product[]> {
-    return await (
-        await db()
-    )
-        .collection<Product>('products')
-        .find({}, { projection: { _id: 0, group: 1, name: 1, parent: 1, image: 1, photo: 1 }, session })
+async function getProductMetadata(session: ClientSession, includeIds: boolean): Promise<readonly Product[]> {
+    return (await storedProducts())
+        .aggregate<Product>(
+            [
+                ...productDisplayStages(),
+                {
+                    $project: {
+                        _id: 0,
+                        group: 1,
+                        name: 1,
+                        parent: 1,
+                        image: 1,
+                        photo: 1,
+                        ...(includeIds && { id: { $toString: '$_id' } }),
+                    },
+                },
+            ],
+            { session }
+        )
         .toArray();
 }
 
@@ -391,7 +408,7 @@ export async function getProductConsumptionYears(
 ): Promise<readonly number[]> {
     const recentYears = getYears(MAX_YEARS, SWITCH_MONTH);
     const summary = await getSummary(recentYears, session, identity);
-    return (summary.find((item) => item.group === identity.group && item.name === identity.name)?.years ?? [])
+    return (summary[0]?.years ?? [])
         .filter((entry) => recentYears.includes(entry.year) && entry.amounts?.some((amount) => amount.amount > 0))
         .map((entry) => entry.year)
         .toSorted((a, b) => b - a);
@@ -405,15 +422,12 @@ export async function getProductSummaryAmounts(
 ): Promise<readonly VariantAmount[]> {
     const main = await getSummary([identity.year], session, identity);
     const home = await getSummaryHomeBalance(session, identity);
-    return (
-        mergeSummaries(main, home)
-            .find((item) => item.group === identity.group && item.name === identity.name)
-            ?.years?.find((entry) => entry.year === identity.year)?.amounts ?? []
-    );
+    return mergeSummaries(main, home)[0]?.years?.find((entry) => entry.year === identity.year)?.amounts ?? [];
 }
 
 export const getFullSummary = async (
-    session: ClientSession
+    session: ClientSession,
+    includeIds = false
 ): Promise<
     Readonly<{
         years: readonly number[];
@@ -425,12 +439,12 @@ export const getFullSummary = async (
     const years = getYears(MAX_YEARS, SWITCH_MONTH);
     const main = await getSummary(years, session);
     const home = await getSummaryHomeBalance(session);
-    const products = await getProductMetadata(session);
+    const products = await getProductMetadata(session, includeIds);
     const parentByKey = new Map(products.map((p) => [`${p.group}/${p.name}`, p.parent]));
     const mediaByKey = new Map(
         products.map((p) => [
             `${p.group}/${p.name}`,
-            { ...(p.image && { image: p.image }), ...(p.photo && { photo: p.photo }) },
+            { ...(p.id && { id: p.id }), ...(p.image && { image: p.image }), ...(p.photo && { photo: p.photo }) },
         ])
     );
     const summary = rollUpSummaries(mergeSummaries(main, home), parentByKey).map((item) => {
@@ -439,59 +453,63 @@ export const getFullSummary = async (
     });
     return {
         years,
-        groups: await getGroups(session),
-        variants: await getVariants(session),
+        groups: await getGroups(session, includeIds),
+        variants: await getVariants(session, includeIds),
         summary,
     };
 };
 
 export async function getSummaryHistory(
-    { group, name, year }: ProductYearIdentity,
+    { group, name, productId, year }: ProductYearIdentity,
     field: 'updates' | 'undates',
     session: ClientSession
 ): Promise<History[]> {
     const y = year + 2000;
 
-    return (await db())
-        .collection('products')
+    return (await storedProducts())
         .aggregate<WithId<History>>(
-            buildHistoryPipeline(
-                group,
-                name,
-                field,
-                {
-                    $expr: {
+            [
+                { $match: await productRequestFilter({ group, name, productId }, session) },
+                ...productDisplayStages(!!productId),
+                ...buildHistoryPipeline(
+                    group,
+                    name,
+                    field,
+                    {
+                        $expr: {
+                            $and: [
+                                {
+                                    $gte: [
+                                        { $toDate: `$${field}.time` },
+                                        { $dateFromParts: { year: y, month: START_MONTH, day: 1 } },
+                                    ],
+                                },
+                                {
+                                    $lt: [
+                                        { $toDate: `$${field}.time` },
+                                        { $dateFromParts: { year: y + 1, month: START_MONTH, day: 1 } },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                    {
                         $and: [
+                            { $ne: [{ $ifNull: ['$$a.recycled', null] }, null] },
                             {
-                                $gte: [
-                                    { $toDate: `$${field}.time` },
-                                    { $dateFromParts: { year: y, month: START_MONTH, day: 1 } },
-                                ],
-                            },
-                            {
-                                $lt: [
-                                    { $toDate: `$${field}.time` },
-                                    { $dateFromParts: { year: y + 1, month: START_MONTH, day: 1 } },
+                                $or: [
+                                    { $lt: ['$$a.amount', 0] },
+                                    { $eq: [`$${field}._recyclePart`, false] },
+                                    { $gte: [{ $toDate: `$${field}.time` }, POSITIVE_CONSUMPTION_CUTOFF] },
                                 ],
                             },
                         ],
                     },
-                },
-                {
-                    $and: [
-                        { $ne: [{ $ifNull: ['$$a.recycled', null] }, null] },
-                        {
-                            $or: [
-                                { $lt: ['$$a.amount', 0] },
-                                { $eq: [`$${field}._recyclePart`, false] },
-                                { $gte: [{ $toDate: `$${field}.time` }, POSITIVE_CONSUMPTION_CUTOFF] },
-                            ],
-                        },
-                    ],
-                },
-                undefined,
-                field === 'updates'
-            ),
+                    undefined,
+                    field === 'updates',
+                    !productId
+                ),
+            ],
             { session }
         )
         .toArray();

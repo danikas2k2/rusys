@@ -13,14 +13,10 @@ import { runApiHandler } from '~/server/api/next';
 import { handlePatchGroup } from '~/server/api/v1/groups/handlePatchGroup';
 import { requireSession } from '~/server/auth/session';
 import { deleteGroup, getGroup, getGroups, renameGroup, reorderGroups, updateGroup } from '~/server/data/groups';
-import { renameProductsGroup } from '~/server/data/products/mutations';
-import { renameVariantsGroup } from '~/server/data/variants';
 import { withinTransaction } from '~/server/db';
 
 vi.mock(import('~/server/auth/session'));
 vi.mock(import('~/server/data/groups'));
-vi.mock(import('~/server/data/products/mutations'));
-vi.mock(import('~/server/data/variants'));
 vi.mock(import('~/server/db'), () => ({ withinTransaction: vi.fn() }));
 
 const transactionSession = {} as Parameters<Parameters<typeof withinTransaction>[0]>[0];
@@ -34,6 +30,31 @@ describe('group actions', () => {
 
     afterEach(() => vi.clearAllMocks());
 
+    it('refuses to save a stale category without overwriting current settings', async () => {
+        vi.mocked(getGroup).mockResolvedValueOnce({ group: 'A', order: 0, review: true });
+
+        await expect(
+            updateGroupAction({ group: 'A', annual: false }, { annual: true, review: false, image: '' })
+        ).resolves.toStrictEqual({ conflict: true });
+
+        expect(updateGroup).not.toHaveBeenCalled();
+    });
+
+    it('applies a guarded edit when the category still matches the form', async () => {
+        vi.mocked(getGroup).mockResolvedValueOnce({ group: 'A', order: 0 });
+        vi.mocked(updateGroup).mockResolvedValueOnce(true);
+
+        await expect(
+            updateGroupAction({ group: 'A', review: true }, { annual: true, review: false, image: '' })
+        ).resolves.toBeUndefined();
+
+        expect(updateGroup).toHaveBeenCalledExactlyOnceWith(
+            { group: 'A', review: true },
+            transactionSession,
+            expect.any(Function)
+        );
+    });
+
     it('propagates a duplicate group reported by the transactional data layer', async () => {
         vi.mocked(getGroups).mockResolvedValue([
             { group: 'A', order: 0 },
@@ -45,7 +66,11 @@ describe('group actions', () => {
         await expect(renameGroupAction({ group: 'A', targetGroup: 'b' })).rejects.toThrow(
             SchemaError.CategoryAlreadyExists
         );
-        expect(renameGroup).toHaveBeenCalledWith({ group: 'A', targetGroup: 'b' }, transactionSession);
+        expect(renameGroup).toHaveBeenCalledWith(
+            { group: 'A', targetGroup: 'b' },
+            transactionSession,
+            expect.any(Function)
+        );
         expect(getGroups).not.toHaveBeenCalled();
     });
 
@@ -76,7 +101,7 @@ describe('group actions', () => {
 
         await expect(updateGroupAction({ group: ' a ' })).rejects.toThrow(SchemaError.CategoryAlreadyExists);
         expect(getGroups).not.toHaveBeenCalled();
-        expect(updateGroup).toHaveBeenCalledWith({ group: 'a' }, transactionSession);
+        expect(updateGroup).toHaveBeenCalledWith({ group: 'a' }, transactionSession, expect.any(Function));
     });
 
     it('handles unchanged names as settings updates without renaming children', async () => {
@@ -87,11 +112,10 @@ describe('group actions', () => {
 
         expect(updateGroup).toHaveBeenCalledWith(
             { group: 'A', targetGroup: 'A', review: false, image: '' },
-            transactionSession
+            transactionSession,
+            expect.any(Function)
         );
         expect(renameGroup).not.toHaveBeenCalled();
-        expect(renameVariantsGroup).not.toHaveBeenCalled();
-        expect(renameProductsGroup).not.toHaveBeenCalled();
     });
 
     it('reports an unchanged rename when the data layer reports no effect', async () => {
@@ -100,10 +124,12 @@ describe('group actions', () => {
         vi.mocked(updateGroup).mockResolvedValueOnce(false);
 
         await expect(renameGroupAction({ group: 'A', targetGroup: ' A ' })).rejects.toThrow(SchemaError.RequestFailed);
-        expect(updateGroup).toHaveBeenCalledWith({ group: 'A', targetGroup: 'A' }, transactionSession);
+        expect(updateGroup).toHaveBeenCalledWith(
+            { group: 'A', targetGroup: 'A' },
+            transactionSession,
+            expect.any(Function)
+        );
         expect(renameGroup).not.toHaveBeenCalled();
-        expect(renameVariantsGroup).not.toHaveBeenCalled();
-        expect(renameProductsGroup).not.toHaveBeenCalled();
     });
 
     it('reports PATCH with an unchanged name when the data layer reports no effect', async () => {
@@ -120,11 +146,10 @@ describe('group actions', () => {
         expect(response.status).toBe(422);
         expect(updateGroup).toHaveBeenCalledWith(
             expect.objectContaining({ group: 'A', targetGroup: 'A' }),
-            transactionSession
+            transactionSession,
+            expect.any(Function)
         );
         expect(renameGroup).not.toHaveBeenCalled();
-        expect(renameVariantsGroup).not.toHaveBeenCalled();
-        expect(renameProductsGroup).not.toHaveBeenCalled();
     });
 
     it('reads groups after checking the session', async () => {
@@ -141,7 +166,8 @@ describe('group actions', () => {
 
         expect(updateGroup).toHaveBeenCalledWith(
             { group: 'A', annual: false, review: true, image: 'image' },
-            transactionSession
+            transactionSession,
+            expect.any(Function)
         );
         await expect(updateGroupAction({ group: 'A' })).rejects.toThrow('The requested change could not be applied');
     });
@@ -153,7 +179,11 @@ describe('group actions', () => {
         await updateGroupAction({ group: ' A ', review: false });
 
         expect(getGroup).not.toHaveBeenCalled();
-        expect(updateGroup).toHaveBeenCalledWith({ group: 'A', review: false }, transactionSession);
+        expect(updateGroup).toHaveBeenCalledWith(
+            { group: 'A', review: false },
+            transactionSession,
+            expect.any(Function)
+        );
     });
 
     it('leaves new-group defaults to the data layer', async () => {
@@ -161,7 +191,7 @@ describe('group actions', () => {
 
         await updateGroupAction({ group: 'A' });
 
-        expect(updateGroup).toHaveBeenCalledWith({ group: 'A' }, transactionSession);
+        expect(updateGroup).toHaveBeenCalledWith({ group: 'A' }, transactionSession, expect.any(Function));
     });
 
     it('rejects unauthenticated updates before entering the transaction', async () => {
@@ -179,11 +209,13 @@ describe('group actions', () => {
         vi.mocked(renameGroup).mockResolvedValueOnce(true);
         await renameGroupAction({ group: 'A', targetGroup: 'B', review: true });
 
-        expect(renameGroup).toHaveBeenCalledWith({ group: 'A', targetGroup: 'B', review: true }, transactionSession);
+        expect(renameGroup).toHaveBeenCalledWith(
+            { group: 'A', targetGroup: 'B', review: true },
+            transactionSession,
+            expect.any(Function)
+        );
         expect(getGroup).not.toHaveBeenCalled();
         expect(getGroups).not.toHaveBeenCalled();
-        expect(renameVariantsGroup).toHaveBeenCalledWith('A', 'B', transactionSession);
-        expect(renameProductsGroup).toHaveBeenCalledWith('A', 'B', transactionSession);
     });
 
     it('reports a missing group or failed rename', async () => {

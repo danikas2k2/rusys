@@ -20,6 +20,8 @@ export interface ProductGridNode {
     hasNonEmptyDescendant: boolean;
 }
 
+export const gridProductKey = ({ id, group, name }: Product): string => id ?? getId(group, name);
+
 // A product being phased out ("removing") shouldn't count toward the tile's summary total -
 // unlike the table, which keeps every year for its per-year columns.
 function excludeRemoving(years: readonly RemovingYearAmounts[] | undefined) {
@@ -42,10 +44,11 @@ export function buildProductGridTree(
 ): readonly ProductGridNode[] {
     const childrenByParent = new Map<string, Product[]>();
     const roots: Product[] = [];
-    const names = new Set(products.map((p) => p.name));
+    const identities = new Set(products.map(gridProductKey));
     for (const p of products) {
-        if (p.parent && names.has(p.parent)) {
-            childrenByParent.set(p.parent, [...(childrenByParent.get(p.parent) ?? []), p]);
+        const parent = p.parentId ?? (p.parent ? getId(p.group, p.parent) : undefined);
+        if (parent && identities.has(parent)) {
+            childrenByParent.set(parent, [...(childrenByParent.get(parent) ?? []), p]);
         } else {
             roots.push(p);
         }
@@ -53,10 +56,11 @@ export function buildProductGridTree(
 
     const build = (list: readonly Product[]): ProductGridNode[] =>
         list.map((p) => {
-            const childProducts = childrenByParent.get(p.name) ?? [];
+            const id = gridProductKey(p);
+            const childProducts = childrenByParent.get(id) ?? [];
             const hasChildren = childProducts.length > 0;
-            const expanded = !hasChildren || expandedIds.has(getId(p.group, p.name));
-            const descendants = hasChildren ? collectDescendants(p.name, childrenByParent) : [];
+            const expanded = !hasChildren || expandedIds.has(id);
+            const descendants = hasChildren ? collectDescendants(id, childrenByParent, gridProductKey) : [];
             const hasNonEmptyDescendant = getCleanTotal(descendants.map((d) => d.years)).length > 0;
 
             return {

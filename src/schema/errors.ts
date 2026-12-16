@@ -7,6 +7,7 @@ export enum SchemaError {
     CategoryAlreadyExists = 'Category already exists',
     CategoryRequired = 'Category is required',
     CategoryInvalid = 'Category must be a string',
+    ConcurrentEdit = 'The data changed while you were editing. Review the latest values and try again.',
     VariantRequired = 'Variant is required',
     VariantInvalid = 'Variant must be a string',
     EmailRequired = 'Email is required',

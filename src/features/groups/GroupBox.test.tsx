@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import user from '@testing-library/user-event';
 import { getGroupsFixture } from '@tests/fixtures';
 import { MockApp } from '@tests/MockApp';
@@ -72,6 +72,40 @@ describe('<GroupBox>', () => {
     };
 
     const onClose = vi.fn();
+
+    it('keeps the local name and takes remote settings after a live conflict', async () => {
+        const group = { group: 'Trilitrai', order: 0, annual: true, review: false };
+        const rename = vi.fn().mockResolvedValue(undefined);
+        vi.mocked(useRenameGroup).mockReturnValue(rename);
+        const dialog = (review: boolean) => (
+            <MockApp state={{ groups: [{ ...group, review }] }}>
+                <GroupBox opened {...group} onClose={onClose} />
+            </MockApp>
+        );
+        const { rerender } = render(dialog(false));
+        const name = screen.getByRole('textbox', { name: 'Category name' });
+        await user.clear(name);
+        await user.type(name, 'Kompotai');
+
+        rerender(dialog(true));
+        const save = screen.getByRole('button', { name: 'Update' });
+        await waitFor(() => expect(save).toBeDisabled());
+
+        expect(name).toHaveValue('Kompotai');
+
+        await user.click(screen.getByRole('button', { name: 'Keep my edits' }));
+
+        expect(name).toHaveFocus();
+        expect(screen.getByRole('checkbox', { name: 'Review' })).toBeChecked();
+
+        await user.click(save);
+
+        expect(rename).toHaveBeenCalledWith(
+            { group: 'Trilitrai', targetGroup: 'Kompotai', annual: true, review: true, image: '' },
+            undefined,
+            { annual: true, review: true, image: '' }
+        );
+    });
 
     it('tracks completed field edits and invalid input without sending values', async () => {
         render(
@@ -220,7 +254,9 @@ describe('<GroupBox>', () => {
 
             expect(rename).toHaveBeenCalledTimes(1);
             expect(update).toHaveBeenCalledWith(
-                expect.objectContaining({ group: 'Nauja', image: `upload:${'a'.repeat(64)}` })
+                expect.objectContaining({ group: 'Nauja', image: `upload:${'a'.repeat(64)}` }),
+                undefined,
+                { annual: true, review: false, image: '' }
             );
             expect(onClose).toHaveBeenCalledWith('Nauja');
         });
@@ -314,12 +350,16 @@ describe('<GroupBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(addGroup).toHaveBeenCalledWith({
-                group: 'Buitinė chemija',
-                annual: true,
-                review: false,
-                image: `upload:${'a'.repeat(64)}`,
-            });
+            expect(addGroup).toHaveBeenCalledWith(
+                {
+                    group: 'Buitinė chemija',
+                    annual: true,
+                    review: false,
+                    image: `upload:${'a'.repeat(64)}`,
+                },
+                undefined,
+                null
+            );
         });
     });
 
@@ -408,7 +448,11 @@ describe('<GroupBox>', () => {
             await user.type(screen.getByRole('textbox'), 'Buitinė chemija');
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(addGroup).toHaveBeenCalledWith({ group: 'Buitinė chemija', annual: true, review: false, image: '' });
+            expect(addGroup).toHaveBeenCalledWith(
+                { group: 'Buitinė chemija', annual: true, review: false, image: '' },
+                undefined,
+                null
+            );
             expect(onClose).toHaveBeenCalledWith('Buitinė chemija');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
@@ -436,7 +480,11 @@ describe('<GroupBox>', () => {
             await user.click(screen.getByRole('checkbox', { name: /Review/ }));
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(addGroup).toHaveBeenCalledWith({ group: 'Buitinė chemija', annual: true, review: true, image: '' });
+            expect(addGroup).toHaveBeenCalledWith(
+                { group: 'Buitinė chemija', annual: true, review: true, image: '' },
+                undefined,
+                null
+            );
             expect(onClose).toHaveBeenCalledWith('Buitinė chemija');
         });
 
@@ -450,7 +498,11 @@ describe('<GroupBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Category name' }), 'Buitinė chemija');
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
-            expect(addGroup).toHaveBeenCalledWith({ group: 'Buitinė chemija', annual: true, review: false, image: '' });
+            expect(addGroup).toHaveBeenCalledWith(
+                { group: 'Buitinė chemija', annual: true, review: false, image: '' },
+                undefined,
+                null
+            );
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
         });
@@ -536,7 +588,11 @@ describe('<GroupBox>', () => {
         await user.type(screen.getByRole('textbox'), '  New group  ');
         await user.click(screen.getByRole('button', { name: 'Add' }));
 
-        expect(update).toHaveBeenCalledWith({ group: 'New group', annual: true, review: false, image: '' });
+        expect(update).toHaveBeenCalledWith(
+            { group: 'New group', annual: true, review: false, image: '' },
+            undefined,
+            null
+        );
         expect(onClose).toHaveBeenCalledWith('New group');
     });
 
@@ -556,13 +612,17 @@ describe('<GroupBox>', () => {
             await user.type(screen.getByRole('textbox'), 'Konservai');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameGroup).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                targetGroup: 'Konservai',
-                annual: true,
-                review: false,
-                image: '',
-            });
+            expect(renameGroup).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    targetGroup: 'Konservai',
+                    annual: true,
+                    review: false,
+                    image: '',
+                },
+                undefined,
+                { annual: true, review: false, image: '' }
+            );
             expect(onClose).toHaveBeenCalledWith('Konservai');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
@@ -580,13 +640,17 @@ describe('<GroupBox>', () => {
             await user.type(screen.getByRole('textbox'), 'Konservai');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameGroup).toHaveBeenCalledWith({
-                group: 'Daržovės',
-                targetGroup: 'Konservai',
-                annual: true,
-                review: false,
-                image: '',
-            });
+            expect(renameGroup).toHaveBeenCalledWith(
+                {
+                    group: 'Daržovės',
+                    targetGroup: 'Konservai',
+                    annual: true,
+                    review: false,
+                    image: '',
+                },
+                undefined,
+                { annual: true, review: false, image: '' }
+            );
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
         });

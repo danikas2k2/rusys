@@ -56,10 +56,12 @@ export function CategoryRailLayout({
     // restore their context as soon as the filter is cleared.
     useEffect(() => {
         if (!hasActiveFilter) {
-            const previousGroup = groupBeforeFiltering.current;
+            const previousGroup = groups.find(({ id, group }) => (id ?? group) === groupBeforeFiltering.current)?.group;
             groupBeforeFiltering.current = undefined;
-            if (previousGroup && groups.some(({ group }) => group === previousGroup) && previousGroup !== selected) {
+            if (previousGroup && previousGroup !== selected) {
                 onSelect(previousGroup);
+            } else if (selected && !groups.some(({ group }) => group === selected)) {
+                onSelect(groups.find(({ group }) => groupsWithContent.has(group))?.group ?? groups[0]?.group ?? '');
             }
             return;
         }
@@ -73,8 +75,9 @@ export function CategoryRailLayout({
             return;
         }
 
-        if (!groupBeforeFiltering.current && groups.some(({ group }) => group === selected)) {
-            groupBeforeFiltering.current = selected;
+        if (!groupBeforeFiltering.current) {
+            const current = groups.find(({ group }) => group === selected);
+            groupBeforeFiltering.current = current?.id ?? current?.group;
         }
         if (matchingGroup !== selected) {
             onSelect(matchingGroup);

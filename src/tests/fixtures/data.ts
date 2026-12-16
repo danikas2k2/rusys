@@ -118,7 +118,11 @@ export function createScenarioData(scenario: Scenario): {
 export async function seedScenario(db: Db, scenario: Scenario, imagesDir: string): Promise<void> {
     const { copyFile } = await import('node:fs/promises');
     const path = await import('node:path');
+    const { convertLegacyCatalog, migrateCatalog } = await import('~/server/catalogMigration');
+    const { createMissingIndexes } = await import('~/server/db');
     await db.dropDatabase();
+    await migrateCatalog(db);
+    await createMissingIndexes(db);
     if (scenario === 'empty') {
         return;
     }
@@ -135,9 +139,10 @@ export async function seedScenario(db: Db, scenario: Scenario, imagesDir: string
         );
     }
 
-    await Promise.all([
-        db.collection<Group>('groups').insertMany(groups),
-        db.collection<Variant>('variants').insertMany(variants),
-        db.collection<Product>('products').insertMany(products),
-    ]);
+    const catalog = convertLegacyCatalog({ groups, variants, products });
+    for (const [collection, rows] of Object.entries(catalog)) {
+        if (rows.length) {
+            await db.collection(collection).insertMany(rows);
+        }
+    }
 }

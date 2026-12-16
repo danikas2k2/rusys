@@ -3,13 +3,28 @@ import { NextRequest } from 'next/server';
 
 import { runApiHandler } from '~/server/api/next';
 import { handleImport } from '~/server/api/v1/imports/handleImport';
-import { importEverything, readImportArchive, writeImportImages } from '~/server/data/import';
+import { deleteImages } from '~/server/data/images';
+import {
+    importEverything,
+    ImportImageSizeLimitError,
+    prepareImportImages,
+    readImportArchive,
+    writeImportImages,
+} from '~/server/data/import';
 
-vi.mock(import('~/server/data/import'), async (original) => ({
+vi.mock(import('~/server/data/import'), async (original) => {
+    const data = await original();
+    return {
+        ...data,
+        importEverything: vi.fn(),
+        prepareImportImages: vi.fn(data.prepareImportImages),
+        readImportArchive: vi.fn(),
+        writeImportImages: vi.fn(),
+    };
+});
+vi.mock(import('~/server/data/images'), async (original) => ({
     ...(await original()),
-    importEverything: vi.fn(),
-    readImportArchive: vi.fn(),
-    writeImportImages: vi.fn(),
+    deleteImages: vi.fn(),
 }));
 
 async function upload(withFile = true) {
@@ -159,5 +174,28 @@ describe('handleImport', () => {
 
         expect(response.status).toBe(400);
         await expect(response.json()).resolves.toMatchObject({ error: { code: 'INVALID_IMPORT' } });
+    });
+
+    it('removes published image files if the catalog transaction aborts', async () => {
+        vi.mocked(importEverything).mockImplementationOnce(async (_data, restoreImages) => {
+            await restoreImages();
+            throw new Error('Transaction aborted');
+        });
+
+        const response = await upload();
+        const [published] = vi.mocked(writeImportImages).mock.calls[0];
+
+        expect(response.status).toBe(500);
+        expect(deleteImages).toHaveBeenCalledWith(`/images/${published[0].relativePath}`);
+    });
+
+    it('rejects an oversized set of restored files before writing the catalog', async () => {
+        vi.mocked(prepareImportImages).mockRejectedValueOnce(new ImportImageSizeLimitError());
+
+        const response = await upload();
+
+        expect(response.status).toBe(413);
+        expect(writeImportImages).not.toHaveBeenCalled();
+        expect(importEverything).not.toHaveBeenCalled();
     });
 });

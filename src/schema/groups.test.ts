@@ -27,6 +27,14 @@ describe('group schemas', () => {
         expect(updateGroupSchema.safeParse(request).success).toBe(false);
     });
 
+    it('accepts a category ID for reordering and rejects a name in ID mode', () => {
+        const id = '000000000000000000000001';
+        const request = { groups: { [id]: 1 }, byId: true };
+
+        expect(reorderGroupsSchema.parse(request)).toStrictEqual(request);
+        expect(reorderGroupsSchema.safeParse({ ...request, groups: { A: 1 } }).success).toBe(false);
+    });
+
     it('rejects empty or non-finite orders', () => {
         expect(reorderGroupsSchema.safeParse({ groups: {} }).success).toBe(false);
         expect(reorderGroupsSchema.safeParse({ groups: { A: Infinity } }).success).toBe(false);

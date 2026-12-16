@@ -27,7 +27,13 @@ export function ActiveAmountBox(): React.ReactElement {
     // dialog. Look the product up fresh because ProductAmounts does not carry its parent.
     const activeProduct = useMemo(
         () =>
-            activeData ? products.find((p) => p.group === activeData.group && p.name === activeData.name) : undefined,
+            activeData
+                ? products.find((p) =>
+                      activeData.productId
+                          ? p.id === activeData.productId
+                          : p.group === activeData.group && p.name === activeData.name
+                  )
+                : undefined,
         [activeData, products]
     );
 
@@ -40,6 +46,7 @@ export function ActiveAmountBox(): React.ReactElement {
             activeData && activeProduct
                 ? {
                       ...activeData,
+                      productId: activeProduct.id,
                       group: activeProduct.group,
                       name: activeProduct.name,
                       image: activeProduct.image,
@@ -56,20 +63,23 @@ export function ActiveAmountBox(): React.ReactElement {
     // this card never actually closes, so there's nothing to reopen once editing is done.
     const [editing, setEditing] = useState(false);
     const handleEdit = useCallback(() => {
-        if (!activeData) {
+        if (!activeData || (activeData.productId && !activeProduct)) {
             return;
         }
         setEditing(true);
-    }, [activeData]);
+    }, [activeData, activeProduct]);
 
     // A successful save may change both identity and visual metadata. Keep this amounts dialog
     // active while pointing it at the saved identity; currentData above will then pick up the
     // freshly returned image/photo from the Query cache as well.
     const handleEditClose = useCallback(
-        (newGroup?: string, newName?: string) => {
+        (newGroup?: string, newName?: string, productId?: string) => {
             setEditing(false);
             if (newGroup && newName && activeData) {
-                setActive({ action: 'values', data: { ...activeData, group: newGroup, name: newName } });
+                setActive({
+                    action: 'values',
+                    data: { ...activeData, ...(productId && { productId }), group: newGroup, name: newName },
+                });
             }
         },
         [activeData, setActive]
@@ -86,14 +96,15 @@ export function ActiveAmountBox(): React.ReactElement {
     }, [activeData]);
     const handleRemoveClose = useCallback(() => setRemoving(false), []);
     const handleRemoveConfirm = useCallback(async () => {
-        if (!activeData) {
+        if (!currentData) {
             return;
         }
-        await deleteProduct({ group: activeData.group, name: activeData.name });
+        const { group, name, productId } = currentData;
+        await deleteProduct({ group, name, ...(productId && { productId }) });
         setRemoving(false);
         setEditing(false);
         handleClose();
-    }, [activeData, deleteProduct, handleClose]);
+    }, [currentData, deleteProduct, handleClose]);
 
     const handleAfterClose = useCallback(() => setActive(), [setActive]);
 
@@ -103,7 +114,11 @@ export function ActiveAmountBox(): React.ReactElement {
         <>
             <AmountBox
                 opened={opened}
-                annual={groups.find(({ group }) => group === activeData?.group)?.annual}
+                annual={
+                    groups.find(({ id, group }) =>
+                        activeProduct?.groupId ? id === activeProduct.groupId : group === currentData?.group
+                    )?.annual
+                }
                 photo={currentData?.photo}
                 closeOnEscape={!editing && !removing}
                 closeOnClickOutside={!editing && !removing}
@@ -115,9 +130,12 @@ export function ActiveAmountBox(): React.ReactElement {
             />
             <ProductBox
                 opened={editing}
-                group={activeData?.group}
-                name={activeData?.name}
+                id={currentData?.productId}
+                group={currentData?.group}
+                groupId={activeProduct?.groupId}
+                name={currentData?.name}
                 parent={activeProduct?.parent}
+                parentId={activeProduct?.parentId}
                 image={currentData?.image}
                 expiryToleranceDays={activeProduct?.expiryToleranceDays}
                 onClose={handleEditClose}

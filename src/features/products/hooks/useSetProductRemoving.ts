@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
+import { matchesProduct, productKeyParts } from '~/common/catalog';
 import { useGetProducts } from '~/features/products/hooks/useGetProducts';
 import { trackFaroEvent } from '~/lib/observability/faro';
 import { runProductMutation } from '~/lib/productMutationQueue';
@@ -21,14 +22,14 @@ export function useSetProductRemoving(): (request: SetProductRemoving) => Promis
                 return;
             }
 
-            await runProductMutation(client, ['removing', group, name, year], async () => {
+            await runProductMutation(client, ['removing', ...productKeyParts(request), year], async () => {
                 const previousRemoving = client
                     .getQueryData<readonly Product[]>(CATALOG_KEYS.products)
-                    ?.find((product) => product.group === group && product.name === name)
+                    ?.find((product) => matchesProduct(product, request))
                     ?.years?.find((value) => value.year === year)?.removing;
                 client.setQueryData<readonly Product[]>(CATALOG_KEYS.products, (products) =>
                     products?.map((product) =>
-                        product.group === group && product.name === name
+                        matchesProduct(product, request)
                             ? {
                                   ...product,
                                   years: product.years?.map((value) =>
@@ -47,7 +48,7 @@ export function useSetProductRemoving(): (request: SetProductRemoving) => Promis
                     trackFaroEvent('data_action', { entity: 'product', action: 'set_removing', result: 'error' });
                     client.setQueryData<readonly Product[]>(CATALOG_KEYS.products, (products) =>
                         products?.map((product) =>
-                            product.group === group && product.name === name
+                            matchesProduct(product, request)
                                 ? {
                                       ...product,
                                       years: product.years?.map((value) => {

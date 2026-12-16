@@ -9,7 +9,7 @@ import { useGroupVariantComparator } from '~/store/variants';
 
 function amountIdentity(amount: VariantAmount): string {
     return JSON.stringify([
-        amount.variant,
+        amount.variantId ?? amount.variant,
         amount.recycled ?? null,
         amount.suspicious ?? null,
         amount.home ?? null,

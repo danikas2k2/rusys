@@ -1,5 +1,7 @@
 import { MongoClient, type ClientSession, type Db, type TransactionOptions } from 'mongodb';
 
+import { assertCatalogSchema } from '~/server/catalogMigration';
+
 /**
  * Create missing indexes for the collections in the database.
  *
@@ -8,47 +10,48 @@ import { MongoClient, type ClientSession, type Db, type TransactionOptions } fro
 export async function createMissingIndexes(database: Db): Promise<void> {
     await Promise.all([
         database.collection('products').createIndexes([
-            { key: { group: 1 }, name: 'group', background: true },
+            { key: { groupId: 1 }, name: 'group_id', background: true },
+            { key: { parentId: 1 }, name: 'parent_id', sparse: true, background: true },
             { key: { name: 1 }, name: 'name', background: true },
             { key: { 'years.year': 1 }, name: 'year', background: true },
-            { key: { group: 1, name: 1 }, name: 'group_name', unique: true, background: true },
+            { key: { groupId: 1, name: 1 }, name: 'group_id_name', unique: true, background: true },
             {
-                key: { group: 1, name: 1, 'years.year': 1 },
-                name: 'group_name_year',
+                key: { groupId: 1, name: 1, 'years.year': 1 },
+                name: 'group_id_name_year',
                 unique: true,
                 background: true,
             },
             {
-                key: { group: 1, name: 1, 'years.year': 1, 'years.amounts.variant': 1 },
-                name: 'group_name_year_variant',
+                key: { groupId: 1, name: 1, 'years.year': 1, 'years.amounts.variantId': 1 },
+                name: 'group_id_name_year_variant_id',
                 unique: true,
                 background: true,
             },
             { key: { 'updates.time': -1 }, name: 'update_time', background: true },
             {
-                key: { group: 1, name: 1, 'updates.time': -1, 'updates.years.year': 1 },
-                name: 'group_name_time_year',
+                key: { groupId: 1, name: 1, 'updates.time': -1, 'updates.years.year': 1 },
+                name: 'group_id_name_time_year',
                 unique: true,
                 background: true,
             },
             {
                 key: {
-                    group: 1,
+                    groupId: 1,
                     name: 1,
                     'updates.time': -1,
                     'updates.years.year': 1,
-                    'updates.years.amounts.variant': 1,
+                    'updates.years.amounts.variantId': 1,
                 },
-                name: 'group_name_time_year_variant',
+                name: 'group_id_name_time_year_variant_id',
                 unique: true,
                 background: true,
             },
         ]),
         database.collection('variants').createIndexes([
-            { key: { group: 1 }, name: 'group', background: true },
+            { key: { groupId: 1 }, name: 'group_id', background: true },
             { key: { variant: 1 }, name: 'variant', background: true },
             { key: { order: 1 }, name: 'order', background: true },
-            { key: { group: 1, variant: 1 }, name: 'group_variant', unique: true, background: true },
+            { key: { groupId: 1, variant: 1 }, name: 'group_id_variant', unique: true, background: true },
         ]),
         database.collection('groups').createIndexes([
             { key: { group: 1 }, name: 'group', unique: true, background: true },
@@ -67,6 +70,7 @@ export async function createMissingIndexes(database: Db): Promise<void> {
 }
 
 export const $clients = new Map<string, MongoClient>();
+const connecting = new Map<string, Promise<MongoClient>>();
 
 /**
  * Get a MongoDB client instance.
@@ -75,15 +79,35 @@ export const $clients = new Map<string, MongoClient>();
  * @returns A promise that resolves to the MongoDB client instance.
  */
 export async function getClient(uri = process.env.DB ?? ''): Promise<MongoClient> {
-    if (!$clients.has(uri)) {
-        const _client = await MongoClient.connect(uri, {});
-        $clients.set(uri, _client);
-        return _client;
+    const cached = $clients.get(uri);
+    if (cached) {
+        return cached;
     }
-    return $clients.get(uri)!;
+    let pending = connecting.get(uri);
+    if (!pending) {
+        pending = MongoClient.connect(uri, {})
+            .then((client) => {
+                $clients.set(uri, client);
+                return client;
+            })
+            .finally(() => connecting.delete(uri));
+        connecting.set(uri, pending);
+    }
+    return pending;
 }
 
 export const $dbs = new Map<string, Db>();
+const initializing = new Map<string, Promise<Db>>();
+const explicitDatabases = new WeakMap<MongoClient, Map<string, Promise<Db>>>();
+
+async function initializeDatabase(client: MongoClient, name: string): Promise<Db> {
+    const database = client.db(name);
+    if (process.env.NODE_ENV !== 'test') {
+        await assertCatalogSchema(database);
+    }
+    await createMissingIndexes(database);
+    return database;
+}
 
 /**
  * Get a MongoDB database instance.
@@ -93,14 +117,40 @@ export const $dbs = new Map<string, Db>();
  * @returns A promise that resolves to the MongoDB database instance.
  */
 export async function db(name = process.env.DB_NAME ?? '', client?: MongoClient): Promise<Db> {
-    if (!$dbs.has(name)) {
-        const _db = (client ?? (await getClient())).db(name);
-        $dbs.set(name, _db);
-        await createMissingIndexes(_db);
-        return _db;
+    if (client) {
+        let databases = explicitDatabases.get(client);
+        if (!databases) {
+            databases = new Map();
+            explicitDatabases.set(client, databases);
+        }
+        const clientDatabases = databases;
+        let pending = clientDatabases.get(name);
+        if (!pending) {
+            pending = initializeDatabase(client, name).catch((error: unknown) => {
+                clientDatabases.delete(name);
+                throw error;
+            });
+            clientDatabases.set(name, pending);
+        }
+        return pending;
     }
 
-    return $dbs.get(name)!;
+    const cached = $dbs.get(name);
+    if (cached) {
+        return cached;
+    }
+    let pending = initializing.get(name);
+    if (!pending) {
+        pending = getClient()
+            .then((defaultClient) => initializeDatabase(defaultClient, name))
+            .then((database) => {
+                $dbs.set(name, database);
+                return database;
+            })
+            .finally(() => initializing.delete(name));
+        initializing.set(name, pending);
+    }
+    return pending;
 }
 
 /**
@@ -132,7 +182,9 @@ export async function withinTransaction<T = boolean>(
         }
         return result;
     } catch (e) {
-        await session.abortTransaction();
+        // Commit errors can leave the driver outside a transaction. Preserve the original
+        // failure so callers can distinguish a rejected write from an ambiguous commit.
+        await session.abortTransaction().catch(() => undefined);
         throw e;
     } finally {
         await session.endSession();

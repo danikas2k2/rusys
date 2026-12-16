@@ -1,5 +1,5 @@
 /** @vitest-environment node */
-import { getGroupsFixture, getProductsFixture, getVariantsFixture } from '@tests/fixtures';
+import { getGroupsFixture, getVariantsFixture } from '@tests/fixtures';
 
 import type { Summary } from '~/schema';
 import { getGroups } from '~/server/data/groups';
@@ -12,6 +12,7 @@ import {
     getSummaryUpdates,
     rollUpSummaries,
 } from '~/server/data/summary';
+import { productCatalogFixture, seedProductCatalog } from '~/server/data/tests/productCatalog';
 import { getVariants } from '~/server/data/variants';
 import { getYears } from '~/server/data/years';
 import { db, withinTransaction } from '~/server/db';
@@ -23,10 +24,7 @@ vi.mock(import('~/server/data/variants'));
 
 describe('updates', () => {
     beforeEach(async () => {
-        const d = await db();
-        await d.collection('products').insertMany(getProductsFixture());
-        await d.collection('groups').insertMany(getGroupsFixture());
-        await d.collection('variants').insertMany(getVariantsFixture());
+        await seedProductCatalog(await db(), [{ group: 'Other', order: 30 }]);
     });
 
     afterEach(async () => {
@@ -44,7 +42,7 @@ describe('updates', () => {
             time: new Date(2000 + year, 9, 1).getTime(),
             years: [{ year: 20, amounts: [{ variant: 'd', amount, recycled }] }],
         });
-        await (await db()).collection('products').insertMany([
+        await productCatalogFixture(await db()).insertMany([
             {
                 group,
                 name: 'Period child',
@@ -72,7 +70,7 @@ describe('updates', () => {
     it('loads exact-product consumption for an old period without rolling children into their parent', async () => {
         const group = 'Daržovės';
         const time = Date.parse('2018-10-01T12:00:00Z');
-        await (await db()).collection('products').insertMany([
+        await productCatalogFixture(await db()).insertMany([
             {
                 group,
                 name: 'Dialog parent',
@@ -146,7 +144,7 @@ describe('updates', () => {
 
     it('attributes a reclassification to the source and recycled accounting years', async () => {
         const sourceTime = Date.parse('2024-10-01T12:00:00Z');
-        await (await db()).collection('products').insertOne({
+        await productCatalogFixture(await db()).insertOne({
             group: 'Daržovės',
             name: 'Cross year',
             updates: [
@@ -263,7 +261,7 @@ describe('updates', () => {
 
         it('counts a positive consumed correction dated on/after 2026-08-01 against the consumed total', async () => {
             const d = await db();
-            await d.collection('products').insertOne({
+            await productCatalogFixture(d).insertOne({
                 group: 'Daržovės',
                 name: 'Konservai',
                 updates: [
@@ -304,7 +302,7 @@ describe('updates', () => {
 
         it('ignores a positive consumed correction dated before 2026-08-01', async () => {
             const d = await db();
-            await d.collection('products').insertOne({
+            await productCatalogFixture(d).insertOne({
                 group: 'Daržovės',
                 name: 'Konservai2',
                 updates: [
@@ -369,14 +367,10 @@ describe('updates', () => {
         });
 
         it('preserves a product image and photo in the summary', async () => {
-            await (
-                await db()
-            )
-                .collection('products')
-                .updateOne(
-                    { group: 'Uogienės', name: 'Avietės' },
-                    { $set: { image: '/images/icon.png', photo: '/images/photo.webp' } }
-                );
+            await productCatalogFixture(await db()).updateOne(
+                { group: 'Uogienės', name: 'Avietės' },
+                { $set: { image: '/images/icon.png', photo: '/images/photo.webp' } }
+            );
 
             const result = await withinTransaction((transactionSession) => getFullSummary(transactionSession));
 
@@ -428,9 +422,10 @@ describe('updates', () => {
 
         it('rolls a child product into its parent, dropping the separate child row', async () => {
             const d = await db();
-            await d
-                .collection('products')
-                .updateOne({ group: 'Uogienės', name: 'Braškės' }, { $set: { parent: 'Avietės' } });
+            await productCatalogFixture(d).updateOne(
+                { group: 'Uogienės', name: 'Braškės' },
+                { $set: { parent: 'Avietės' } }
+            );
 
             const result = await withinTransaction((transactionSession) => getFullSummary(transactionSession));
 
@@ -465,12 +460,10 @@ describe('updates', () => {
 
         it('merges a home balance into a year that already has consumed-history amounts', async () => {
             const d = await db();
-            await d
-                .collection('products')
-                .updateOne(
-                    { group: 'Uogienės', name: 'Avietės' },
-                    { $push: { years: { year: 22, amounts: [{ variant: 'p', amount: 5, home: true }] } } }
-                );
+            await productCatalogFixture(d).updateOne(
+                { group: 'Uogienės', name: 'Avietės' },
+                { $set: { years: [{ year: 22, amounts: [{ variant: 'p', amount: 5, home: true }] }] } }
+            );
 
             const result = await withinTransaction((transactionSession) => getFullSummary(transactionSession));
 
@@ -483,7 +476,7 @@ describe('updates', () => {
 
         it('adds a brand new entry for a product that only has a home balance and no consumed history', async () => {
             const d = await db();
-            await d.collection('products').insertOne({
+            await productCatalogFixture(d).insertOne({
                 group: 'Uogienės',
                 name: 'Namų likutis',
                 years: [{ year: 23, amounts: [{ variant: 'p', amount: 4, home: true }] }],
@@ -498,7 +491,7 @@ describe('updates', () => {
 
         it('does not collapse products whose parent chains form a cycle', async () => {
             const d = await db();
-            await d.collection('products').insertMany([
+            await productCatalogFixture(d).insertMany([
                 {
                     group: 'Uogienės',
                     name: 'Ciklinis A',
@@ -533,10 +526,11 @@ describe('updates', () => {
 
         it('rolls up through a grandchild (arbitrary depth) into the topmost ancestor', async () => {
             const d = await db();
-            await d
-                .collection('products')
-                .updateOne({ group: 'Uogienės', name: 'Braškės' }, { $set: { parent: 'Avietės' } });
-            await d.collection('products').insertOne({
+            await productCatalogFixture(d).updateOne(
+                { group: 'Uogienės', name: 'Braškės' },
+                { $set: { parent: 'Avietės' } }
+            );
+            await productCatalogFixture(d).insertOne({
                 group: 'Uogienės',
                 name: 'Braškės (Zewa)',
                 parent: 'Braškės',
@@ -614,7 +608,7 @@ describe('updates', () => {
 
         it('includes a positive consumed correction dated on/after the cutoff, alongside its matching recycled line', async () => {
             const d = await db();
-            await d.collection('products').insertOne({
+            await productCatalogFixture(d).insertOne({
                 group: 'Daržovės',
                 name: 'Konservai',
                 updates: [
@@ -649,7 +643,7 @@ describe('updates', () => {
 
         it('excludes a positive consumed correction dated before the cutoff from the drill-down list', async () => {
             const d = await db();
-            await d.collection('products').insertOne({
+            await productCatalogFixture(d).insertOne({
                 group: 'Daržovės',
                 name: 'Konservai2',
                 updates: [
@@ -698,7 +692,7 @@ describe('updates', () => {
             const d = await db();
 
             // Insert a product with undates containing recycled amounts within year 22 range
-            await d.collection('products').insertOne({
+            await productCatalogFixture(d).insertOne({
                 group: 'Uogienės',
                 name: 'Testinė',
                 years: [{ year: 22, amounts: [{ variant: 'p', amount: 1 }] }],
@@ -730,7 +724,7 @@ describe('updates', () => {
             const d = await db();
 
             // Insert a product with undates containing non-recycled amounts only
-            await d.collection('products').insertOne({
+            await productCatalogFixture(d).insertOne({
                 group: 'Daržovės',
                 name: 'Testinė2',
                 years: [{ year: 22, amounts: [{ variant: 'd', amount: 2 }] }],

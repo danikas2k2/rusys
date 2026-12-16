@@ -5,9 +5,10 @@ import type { ProductAmounts } from '~/schema';
 
 type UpdatingProductsState = Record<string, boolean>;
 
-type UpdatingProduct = Pick<ProductAmounts, 'group' | 'name' | 'year'>;
+type UpdatingProduct = Pick<ProductAmounts, 'group' | 'name' | 'productId' | 'year'>;
 
-export const getKey = ({ group, name, year }: UpdatingProduct): string => getId(group, name, year);
+export const getKey = ({ group, name, productId, year }: UpdatingProduct): string =>
+    productId ? getId(productId, year) : getId(group, name, year);
 
 type SetUpdating = (data: UpdatingProduct, updating: boolean) => void;
 

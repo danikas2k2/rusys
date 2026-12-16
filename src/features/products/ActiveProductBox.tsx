@@ -16,14 +16,20 @@ export function ActiveProductBox(): React.ReactElement {
     const amountsRequestedRef = useRef(false);
 
     const handleClose = useCallback(
-        (group?: string, name?: string) => {
+        (group?: string, name?: string, productId?: string) => {
             // active.data is only set when editing an existing product - a bare 'update' action
             // with no data means this was the "add new" flow, so jump straight into its amounts.
             if (!active?.data && group && name) {
                 amountsRequestedRef.current = true;
                 setAmountsActive({
                     action: 'values',
-                    data: { group, name, year: new Date().getFullYear() % 100, amounts: [] },
+                    data: {
+                        group,
+                        name,
+                        ...(productId && { productId }),
+                        year: new Date().getFullYear() % 100,
+                        amounts: [],
+                    },
                 });
                 return;
             }

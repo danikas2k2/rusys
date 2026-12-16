@@ -12,7 +12,6 @@ import {
 } from '~/server/actions/variants';
 import { requireSession } from '~/server/auth/session';
 import { getGroups } from '~/server/data/groups';
-import { renameProductsVariant } from '~/server/data/products/mutations';
 import {
     copyVariant,
     deleteVariant,
@@ -25,8 +24,8 @@ import {
 
 vi.mock(import('~/server/auth/session'));
 vi.mock(import('~/server/data/variants'));
+vi.mock(import('~/server/data/catalogReferences'));
 vi.mock(import('~/server/data/groups'));
-vi.mock(import('~/server/data/products/mutations'));
 vi.mock(import('~/server/db'), () => ({ withinTransaction: vi.fn((callback) => callback(transactionSession)) }));
 const transactionSession = {} as ClientSession;
 
@@ -34,6 +33,45 @@ describe('saveVariant', () => {
     beforeEach(() => vi.mocked(getVariants).mockResolvedValue([]));
 
     afterEach(() => vi.clearAllMocks());
+
+    it('keeps newer variant metadata when a stale form attempts to edit or duplicate it', async () => {
+        const existing = { group: 'A', variant: 'Litras', order: 0, count: 2, units: 'l' } as const;
+        const expected = { suffix: '', count: 1, units: 'l' } as const;
+        const identity = { group: existing.group, variant: existing.variant };
+        vi.mocked(getVariant)
+            .mockResolvedValueOnce(existing)
+            .mockResolvedValueOnce(existing)
+            .mockResolvedValueOnce(existing);
+
+        await expect(updateVariantAction({ ...identity, suffix: 'S' }, expected)).resolves.toStrictEqual({
+            conflict: true,
+        });
+        await expect(renameVariantAction({ ...identity, targetVariant: 'Kitas' }, expected)).resolves.toStrictEqual({
+            conflict: true,
+        });
+        await expect(copyVariantAction({ ...identity, targetGroup: 'B' }, expected)).resolves.toStrictEqual({
+            conflict: true,
+        });
+
+        expect(updateVariant).not.toHaveBeenCalled();
+        expect(renameVariant).not.toHaveBeenCalled();
+        expect(copyVariant).not.toHaveBeenCalled();
+    });
+
+    it('rejects a guarded rename and copy when the source is no longer active', async () => {
+        const identity = { group: 'A', variant: 'Litras' };
+        const expected = { suffix: '', count: 1, units: 'l' } as const;
+        vi.mocked(getVariant).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+
+        await expect(renameVariantAction({ ...identity, targetVariant: 'Kitas' }, expected)).resolves.toStrictEqual({
+            conflict: true,
+        });
+        await expect(copyVariantAction({ ...identity, targetGroup: 'B' }, expected)).resolves.toStrictEqual({
+            conflict: true,
+        });
+        expect(renameVariant).not.toHaveBeenCalled();
+        expect(copyVariant).not.toHaveBeenCalled();
+    });
 
     it('forwards omitted fields for the data layer to resolve', async () => {
         vi.mocked(updateVariant).mockResolvedValue(true);
@@ -144,7 +182,7 @@ describe('variant action schema', () => {
         await copyVariantAction({ group: 'A', variant: 'v', targetGroup: 'B' });
 
         expect(getVariants).not.toHaveBeenCalled();
-        expect(getVariant).not.toHaveBeenCalled();
+        expect(getVariant).toHaveBeenCalledExactlyOnceWith('A', 'PEAR', transactionSession);
         expect(updateVariant).toHaveBeenCalledWith({ group: 'A', variant: 'PEAR' }, transactionSession);
         expect(renameVariant).toHaveBeenCalledWith(
             { group: 'A', variant: 'v', targetVariant: 'PEAR' },
@@ -170,7 +208,7 @@ describe('variant action schema', () => {
         await deleteVariantAction({ group: ' A ', variant: ' v ' });
         await reorderVariantsAction({ group: ' A ', variants: { ' v ': 1 } });
 
-        expect(getVariant).not.toHaveBeenCalled();
+        expect(getVariant).toHaveBeenCalledExactlyOnceWith('A', 'v', transactionSession);
         expect(updateVariant).toHaveBeenCalledWith({ group: 'A', variant: 'v', count: 2 }, transactionSession);
         expect(deleteVariant).toHaveBeenCalledWith('A', 'v', transactionSession);
         expect(reorderVariants).toHaveBeenCalledWith('A', { v: 1 }, transactionSession);
@@ -212,37 +250,33 @@ describe('variant action results', () => {
             transactionSession
         );
         expect(renameVariant).not.toHaveBeenCalled();
-        expect(renameProductsVariant).not.toHaveBeenCalled();
     });
 
-    it('renames product references with the same transaction session', async () => {
+    it('renames the variant using the action transaction', async () => {
         vi.mocked(renameVariant).mockResolvedValueOnce(true);
 
         await renameVariantAction({ group: 'A', variant: 'v', targetVariant: 'new' });
 
-        expect(renameProductsVariant).toHaveBeenCalledExactlyOnceWith('A', 'v', 'new', transactionSession);
-        expect(vi.mocked(renameVariant).mock.invocationCallOrder[0]).toBeLessThan(
-            vi.mocked(renameProductsVariant).mock.invocationCallOrder[0]!
+        expect(renameVariant).toHaveBeenCalledExactlyOnceWith(
+            { group: 'A', variant: 'v', targetVariant: 'new' },
+            transactionSession
         );
     });
 
-    it('propagates child rewrite failures to abort the transaction', async () => {
-        vi.mocked(renameVariant).mockResolvedValueOnce(true);
-        vi.mocked(renameProductsVariant).mockRejectedValueOnce(new Error('rewrite failed'));
+    it('propagates a failed mutation to abort the transaction', async () => {
+        vi.mocked(renameVariant).mockRejectedValueOnce(new Error('rename failed'));
 
         await expect(renameVariantAction({ group: 'A', variant: 'v', targetVariant: 'new' })).rejects.toThrow(
-            'rewrite failed'
+            'rename failed'
         );
     });
 
-    it('does not rewrite children when renaming has no effect', async () => {
+    it('reports an unchanged rename', async () => {
         vi.mocked(renameVariant).mockResolvedValueOnce(false);
 
         await expect(renameVariantAction({ group: 'A', variant: 'v', targetVariant: 'new' })).rejects.toThrow(
             SchemaError.RequestFailed
         );
-
-        expect(renameProductsVariant).not.toHaveBeenCalled();
     });
 
     it('loads groups and variants together', async () => {

@@ -1,22 +1,17 @@
-import {
-    getAggregatedVariantsFixture,
-    getGroupsFixture,
-    getProductsFixture,
-    getVariantsFixture,
-} from '@tests/fixtures';
+import { getAggregatedVariantsFixture, getVariantsFixture } from '@tests/fixtures';
 
 import { MongoError } from 'mongodb';
 
 import { SchemaError } from '~/schema';
-import { $all } from '~/server/data/tests/utils';
+import { deleteGroup, renameGroup } from '~/server/data/groups';
+import { readVariantFixture, seedProductCatalog } from '~/server/data/tests/productCatalog';
 import {
     copyVariant as copyVariantData,
     copyVariants as copyVariantsData,
     deleteVariant as deleteVariantData,
-    deleteVariantsGroup as deleteVariantsGroupData,
+    getVariant as getVariantData,
     getVariants as getVariantsData,
     renameVariant as renameVariantData,
-    renameVariantsGroup as renameVariantsGroupData,
     reorderVariants as reorderVariantsData,
     updateVariant as updateVariantData,
 } from '~/server/data/variants';
@@ -28,15 +23,15 @@ vi.mock(import('~/server/db'));
 vi.mock(import('~/server/data/years'));
 
 describe('variants', () => {
-    const groups = getGroupsFixture();
     const variants = getVariantsFixture();
+    let groupId: Awaited<ReturnType<typeof seedProductCatalog>>;
+    const readStoredVariants = async () => readVariantFixture(await db());
 
     beforeEach(async () => {
-        const options = { forceServerObjectId: true };
-        const d = await db();
-        await d.collection('products').insertMany(getProductsFixture(), options);
-        await d.collection('variants').insertMany(variants, options);
-        await d.collection('groups').insertMany(groups, options);
+        groupId = await seedProductCatalog(await db(), [
+            { group: 'Šaldyti', order: 3 },
+            { group: 'Šaldytos', order: 4 },
+        ]);
     });
 
     afterEach(async () => {
@@ -55,6 +50,28 @@ describe('variants', () => {
         });
     });
 
+    it('does not expose archived variants or resolve variants in a missing category', async () => {
+        await withinTransaction((session) => deleteVariantData('Daržovės', 'p', session));
+
+        await expect(withinTransaction((session) => getVariantData('Daržovės', 'p', session))).resolves.toBeNull();
+        await expect(withinTransaction((session) => getVariantData('Nežinoma', 'p', session))).resolves.toBeNull();
+    });
+
+    it('rejects new variant references to an unknown or archived category', async () => {
+        const before = await readStoredVariants();
+        await withinTransaction((session) => deleteGroup('Šaldyti', session));
+
+        await expect(
+            withinTransaction((session) => updateVariantData({ group: 'Nežinoma', variant: 'new' }, session))
+        ).resolves.toBe(false);
+        await expect(
+            withinTransaction((session) =>
+                copyVariantData({ group: 'Uogienės', variant: 'p', targetGroup: 'Šaldyti' }, session)
+            )
+        ).resolves.toBe(false);
+        await expect(readStoredVariants()).resolves.toStrictEqual(before);
+    });
+
     describe('updateVariant', () => {
         it('updates variant by changing order and suffix', async () => {
             await expect(
@@ -62,7 +79,7 @@ describe('variants', () => {
                     updateVariantData({ group: 'Uogienės', variant: 'p', order: 0, suffix: 'AA' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 { ...variants[0], order: 0, suffix: 'AA' },
                 ...variants.slice(1),
             ]);
@@ -74,7 +91,7 @@ describe('variants', () => {
                     updateVariantData({ group: 'Uogienės', variant: 'd', order: 0 }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants.slice(0, 1),
                 { ...variants[1], order: 0 },
                 ...variants.slice(2),
@@ -87,7 +104,7 @@ describe('variants', () => {
                     updateVariantData({ group: 'Uogienės', variant: 'd', order: 1, suffix: 'DD' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants.slice(0, 1),
                 { group: 'Uogienės', variant: 'd', order: 1, suffix: 'DD' },
                 ...variants.slice(2),
@@ -100,7 +117,7 @@ describe('variants', () => {
                     updateVariantData({ group: 'Uogienės', variant: 'p', count: 500, units: 'ml' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 { ...variants[0], count: 500, units: 'ml' },
                 ...variants.slice(1),
             ]);
@@ -116,7 +133,7 @@ describe('variants', () => {
                     updateVariantData({ group: 'Uogienės', variant: 'p', order: 7 }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 { ...variants[0], order: 7, count: 500, units: 'ml' },
                 ...variants.slice(1),
             ]);
@@ -143,7 +160,7 @@ describe('variants', () => {
                         updateVariantData({ group, variant, order: update.order, suffix: update.suffix }, session)
                     )
                 ).resolves.toBe(false);
-                await expect($all('variants')).resolves.toStrictEqual(variants);
+                await expect(readStoredVariants()).resolves.toStrictEqual(variants);
             }
         );
 
@@ -171,7 +188,7 @@ describe('variants', () => {
                         updateVariantData({ group, variant, order: update.order, suffix: update.suffix }, session)
                     )
                 ).resolves.toBe(true);
-                await expect($all('variants')).resolves.toStrictEqual([
+                await expect(readStoredVariants()).resolves.toStrictEqual([
                     ...variants,
                     { group, variant, ...update, ...expected },
                 ]);
@@ -193,7 +210,7 @@ describe('variants', () => {
                     updateVariantData({ group: 'Uogienės', variant: 'p', order: 0, suffix: '' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toContainEqual({
+            await expect(readStoredVariants()).resolves.toContainEqual({
                 group: 'Uogienės',
                 variant: 'p',
                 order: 0,
@@ -207,13 +224,16 @@ describe('variants', () => {
                 await db()
             )
                 .collection('variants')
-                .updateOne({ group: 'Uogienės', variant: 'd' }, { $set: { archivedAt: 1, count: 5, units: 'kg' } });
+                .updateOne(
+                    { groupId: groupId('Uogienės'), variant: 'd' },
+                    { $set: { archivedAt: 1, count: 5, units: 'kg' } }
+                );
 
             await expect(
                 withinTransaction((session) => updateVariantData({ group: 'Uogienės', variant: 'd' }, session))
             ).resolves.toBe(true);
 
-            const records = await $all('variants');
+            const records = await readStoredVariants();
 
             expect(records).toHaveLength(variants.length);
             expect(records).toContainEqual({ ...variants[1], count: 5, units: 'kg' });
@@ -224,15 +244,15 @@ describe('variants', () => {
                 await db()
             )
                 .collection('variants')
-                .updateOne({ group: 'Daržovės', variant: 'd' }, { $set: metadata });
-            const before = await $all('variants');
+                .updateOne({ groupId: groupId('Daržovės'), variant: 'd' }, { $set: metadata });
+            const before = await readStoredVariants();
 
             await expect(
                 withinTransaction((session) =>
                     renameVariantData({ group: 'Daržovės', variant: 'p', targetVariant: 'd' }, session)
                 )
             ).rejects.toThrow(SchemaError.VariantAlreadyExists);
-            await expect($all('variants')).resolves.toStrictEqual(before);
+            await expect(readStoredVariants()).resolves.toStrictEqual(before);
         });
 
         it.each([{}, { archivedAt: 1 }])('rejects an occupied copy target with metadata %j', async (metadata) => {
@@ -240,8 +260,8 @@ describe('variants', () => {
                 await db()
             )
                 .collection('variants')
-                .updateOne({ group: 'Daržovės', variant: 'd' }, { $set: metadata });
-            const before = await $all('variants');
+                .updateOne({ groupId: groupId('Daržovės'), variant: 'd' }, { $set: metadata });
+            const before = await readStoredVariants();
 
             await expect(
                 withinTransaction((session) =>
@@ -251,7 +271,7 @@ describe('variants', () => {
                     )
                 )
             ).rejects.toThrow(SchemaError.VariantAlreadyExists);
-            await expect($all('variants')).resolves.toStrictEqual(before);
+            await expect(readStoredVariants()).resolves.toStrictEqual(before);
         });
 
         it('reports a missing or archived rename source', async () => {
@@ -265,7 +285,7 @@ describe('variants', () => {
                 await db()
             )
                 .collection('variants')
-                .updateOne({ group: 'Daržovės', variant: 'p' }, { $set: { archivedAt: 1 } });
+                .updateOne({ groupId: groupId('Daržovės'), variant: 'p' }, { $set: { archivedAt: 1 } });
 
             await expect(
                 withinTransaction((session) =>
@@ -280,7 +300,7 @@ describe('variants', () => {
                     renameVariantData({ group: 'Daržovės', variant: 'p', targetVariant: 'D' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toContainEqual({ ...variants[6], variant: 'D' });
+            await expect(readStoredVariants()).resolves.toContainEqual({ ...variants[6], variant: 'D' });
         });
 
         it('preserves all omitted metadata on rename', async () => {
@@ -296,7 +316,7 @@ describe('variants', () => {
                     renameVariantData({ group: 'Daržovės', variant: 'p', targetVariant: 'new' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toContainEqual({
+            await expect(readStoredVariants()).resolves.toContainEqual({
                 group: 'Daržovės',
                 variant: 'new',
                 order: 0,
@@ -311,8 +331,12 @@ describe('variants', () => {
             async (operation) => {
                 const database = await db();
                 const col = database.collection('variants');
-                const collection = vi.spyOn(database, 'collection').mockReturnValue(col);
-                vi.mocked(db).mockResolvedValueOnce(database);
+                const originalCollection = database.collection.bind(database);
+                const collection = vi
+                    .spyOn(database, 'collection')
+                    .mockImplementation((name) => (name === 'variants' ? col : originalCollection(name)));
+                const originalDb = vi.mocked(db).getMockImplementation()!;
+                vi.mocked(db).mockResolvedValue(database);
                 const write = operation === 'rename' ? vi.spyOn(col, 'updateOne') : vi.spyOn(col, 'insertOne');
                 const cause = new MongoError('private database details');
                 cause.code = 11000;
@@ -339,6 +363,7 @@ describe('variants', () => {
 
                     await expect(result).rejects.toThrow(SchemaError.VariantAlreadyExists);
                 } finally {
+                    vi.mocked(db).mockImplementation(originalDb);
                     collection.mockRestore();
                     write.mockRestore();
                 }
@@ -350,8 +375,12 @@ describe('variants', () => {
             async (operation) => {
                 const database = await db();
                 const col = database.collection('variants');
-                const collection = vi.spyOn(database, 'collection').mockReturnValue(col);
-                vi.mocked(db).mockResolvedValueOnce(database);
+                const originalCollection = database.collection.bind(database);
+                const collection = vi
+                    .spyOn(database, 'collection')
+                    .mockImplementation((name) => (name === 'variants' ? col : originalCollection(name)));
+                const originalDb = vi.mocked(db).getMockImplementation()!;
+                vi.mocked(db).mockResolvedValue(database);
                 const read = vi.spyOn(col, 'findOne');
                 const aggregate = vi.spyOn(col, 'aggregate');
                 const update = vi.spyOn(col, 'updateOne');
@@ -391,6 +420,7 @@ describe('variants', () => {
 
                     expect(read).toHaveBeenCalledTimes(1);
                 } finally {
+                    vi.mocked(db).mockImplementation(originalDb);
                     collection.mockRestore();
                     read.mockRestore();
                     aggregate.mockRestore();
@@ -427,7 +457,7 @@ describe('variants', () => {
                 )
             ).resolves.toBe(true);
 
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants.slice(0, 6),
                 { ...variants[6], variant: '1/2', order: 0, count: 500, units: 'ml' },
                 ...variants.slice(7),
@@ -451,7 +481,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants.slice(0, 6),
                 { ...variants[6], variant: '1/2' },
                 ...variants.slice(7),
@@ -475,7 +505,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants.slice(0, 1),
                 { ...variants[1], variant: '3/4' },
                 ...variants.slice(2),
@@ -491,7 +521,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants.slice(0, 6),
                 { ...variants[6], variant: '1/2', suffix: '½' },
                 ...variants.slice(7),
@@ -507,7 +537,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants.slice(0, 6),
                 { ...variants[6], variant: '1/2', count: 500, units: 'ml' },
                 ...variants.slice(7),
@@ -520,7 +550,7 @@ describe('variants', () => {
                     renameVariantData({ group: 'Daržovės', variant: 'p', targetVariant: '1/2', order: 1 }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants.slice(0, 6),
                 { ...variants[6], variant: '1/2' },
                 ...variants.slice(7),
@@ -541,44 +571,24 @@ describe('variants', () => {
                         renameVariantData({ group, variant, targetVariant: newVariant }, session)
                     )
                 ).resolves.toBe(false);
-                await expect($all('variants')).resolves.toStrictEqual(variants);
+                await expect(readStoredVariants()).resolves.toStrictEqual(variants);
             }
         );
     });
 
-    describe('renameVariantsGroup', () => {
-        it('renames variant group', async () => {
-            await expect(
-                withinTransaction((session) => renameVariantsGroupData('Daržovės', 'Šaldyti', session))
-            ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
-                ...variants.slice(0, 5),
-                ...variants.slice(5).map((v) => ({ ...v, group: 'Šaldyti' })),
-            ]);
-        });
+    it('resolves a renamed category through its immutable ID without modifying any stored variants', async () => {
+        const database = await db();
+        const before = await database.collection('variants').find().toArray();
 
-        it('renames different group', async () => {
-            await expect(
-                withinTransaction((session) => renameVariantsGroupData('Uogienės', 'Šaldyti', session))
-            ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
-                ...variants.slice(0, 5).map((v) => ({ ...v, group: 'Šaldyti' })),
-                ...variants.slice(5),
-            ]);
-        });
+        await expect(
+            withinTransaction((session) => renameGroup({ group: 'Daržovės', targetGroup: 'Daržovėlės' }, session))
+        ).resolves.toBe(true);
+        await expect(database.collection('variants').find().toArray()).resolves.toStrictEqual(before);
 
-        it.each`
-            title                         | group         | newGroup
-            ${'when groups are the same'} | ${'Daržovės'} | ${'Daržovės'}
-            ${'from empty group'}         | ${''}         | ${'Daržovės'}
-            ${'from missing group'}       | ${'Šaldyti'}  | ${'Uogienės'}
-            ${'to empty group'}           | ${'Daržovės'} | ${''}
-        `('does not rename $title', async ({ group, newGroup }: { group: string; newGroup: string }) => {
-            await expect(
-                withinTransaction((session) => renameVariantsGroupData(group, newGroup, session))
-            ).resolves.toBe(false);
-            await expect($all('variants')).resolves.toStrictEqual(variants);
-        });
+        const visible = await withinTransaction(getVariantsData);
+
+        expect(visible.filter(({ group }) => group === 'Daržovėlės')).toHaveLength(5);
+        expect(visible.some(({ group }) => group === 'Daržovės')).toBe(false);
     });
 
     describe('copyVariant', () => {
@@ -588,7 +598,10 @@ describe('variants', () => {
                     copyVariantData({ group: 'Uogienės', variant: 'e', targetGroup: 'Daržovės' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([...variants, { ...variants[3], group: 'Daržovės' }]);
+            await expect(readStoredVariants()).resolves.toStrictEqual([
+                ...variants,
+                { ...variants[3], group: 'Daržovės' },
+            ]);
         });
 
         it('copies variant to new group', async () => {
@@ -597,7 +610,10 @@ describe('variants', () => {
                     copyVariantData({ group: 'Uogienės', variant: 'p', targetGroup: 'Šaldyti' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([...variants, { ...variants[0], group: 'Šaldyti' }]);
+            await expect(readStoredVariants()).resolves.toStrictEqual([
+                ...variants,
+                { ...variants[0], group: 'Šaldyti' },
+            ]);
         });
 
         it('copies variant with new name', async () => {
@@ -609,7 +625,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants,
                 { ...variants[0], group: 'Daržovės', variant: 'z' },
             ]);
@@ -624,14 +640,18 @@ describe('variants', () => {
                     )
                 )
             ).rejects.toThrow(SchemaError.VariantAlreadyExists);
-            await expect($all('variants')).resolves.toStrictEqual(variants);
+            await expect(readStoredVariants()).resolves.toStrictEqual(variants);
         });
 
         it('reads and inserts the copy in the same transaction session', async () => {
             const database = await db();
             const col = database.collection('variants');
-            const collection = vi.spyOn(database, 'collection').mockReturnValueOnce(col);
-            vi.mocked(db).mockResolvedValueOnce(database);
+            const originalCollection = database.collection.bind(database);
+            const collection = vi
+                .spyOn(database, 'collection')
+                .mockImplementation((name) => (name === 'variants' ? col : originalCollection(name)));
+            const originalDb = vi.mocked(db).getMockImplementation()!;
+            vi.mocked(db).mockResolvedValue(database);
             const read = vi.spyOn(col, 'findOne');
             const insert = vi.spyOn(col, 'insertOne');
             try {
@@ -648,6 +668,7 @@ describe('variants', () => {
                 expect(read).toHaveBeenCalledTimes(1);
                 expect(insert.mock.calls[0]?.[1]?.session).toBe(session);
             } finally {
+                vi.mocked(db).mockImplementation(originalDb);
                 collection.mockRestore();
                 read.mockRestore();
                 insert.mockRestore();
@@ -659,14 +680,17 @@ describe('variants', () => {
                 await db()
             )
                 .collection('variants')
-                .updateOne({ group: 'Uogienės', variant: 'p' }, { $set: { suffix: 'kg', count: 5, units: 'kg' } });
+                .updateOne(
+                    { groupId: groupId('Uogienės'), variant: 'p' },
+                    { $set: { suffix: 'kg', count: 5, units: 'kg' } }
+                );
 
             await expect(
                 withinTransaction((session) =>
                     copyVariantData({ group: 'Uogienės', variant: 'p', targetGroup: 'Šaldyti', suffix: '' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toContainEqual({
+            await expect(readStoredVariants()).resolves.toContainEqual({
                 group: 'Šaldyti',
                 variant: 'p',
                 order: 0,
@@ -684,7 +708,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants,
                 { ...variants[0], group: 'Šaldyti', order: 7, suffix: '1/2' },
             ]);
@@ -696,7 +720,7 @@ describe('variants', () => {
                     copyVariantData({ group: 'Uogienės', variant: 'p', targetGroup: 'Šaldyti', order: 7 }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants,
                 { group: 'Šaldyti', variant: 'p', order: 7 },
             ]);
@@ -711,7 +735,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants,
                 { group: 'Daržovės', variant: 'e', order: 3, suffix: '1/2' },
             ]);
@@ -726,7 +750,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants,
                 { group: 'Šaldyti', variant: 'p', order: 7, suffix: '1/2' },
             ]);
@@ -741,7 +765,7 @@ describe('variants', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants,
                 { group: 'Šaldyti', variant: 'p', order: 0, count: 500, units: 'ml' },
             ]);
@@ -752,7 +776,10 @@ describe('variants', () => {
                 db().then((d) =>
                     d
                         .collection('variants')
-                        .updateOne({ group: 'Uogienės', variant: 'p' }, { $set: { count: 500, units: 'ml' } })
+                        .updateOne(
+                            { groupId: groupId('Uogienės'), variant: 'p' },
+                            { $set: { count: 500, units: 'ml' } }
+                        )
                 )
             ).resolves.toBeDefined();
 
@@ -761,7 +788,7 @@ describe('variants', () => {
                     copyVariantData({ group: 'Uogienės', variant: 'p', targetGroup: 'Šaldyti', order: 7 }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toContainEqual({
+            await expect(readStoredVariants()).resolves.toContainEqual({
                 group: 'Šaldyti',
                 variant: 'p',
                 order: 7,
@@ -784,7 +811,7 @@ describe('variants', () => {
                 await expect(
                     withinTransaction((session) => copyVariantData({ group, variant, targetGroup: newGroup }, session))
                 ).resolves.toBe(false);
-                await expect($all('variants')).resolves.toStrictEqual(variants);
+                await expect(readStoredVariants()).resolves.toStrictEqual(variants);
             }
         );
     });
@@ -794,21 +821,27 @@ describe('variants', () => {
             await expect(
                 withinTransaction((session) => copyVariantsData('Uogienės', 'Daržovės', ['p', 'e'], session))
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([...variants, { ...variants[3], group: 'Daržovės' }]);
+            await expect(readStoredVariants()).resolves.toStrictEqual([
+                ...variants,
+                { ...variants[3], group: 'Daržovės' },
+            ]);
         });
 
         it('copies missing variant to opposite group', async () => {
             await expect(
                 withinTransaction((session) => copyVariantsData('Daržovės', 'Uogienės', ['p', '1'], session))
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([...variants, { ...variants[8], group: 'Uogienės' }]);
+            await expect(readStoredVariants()).resolves.toStrictEqual([
+                ...variants,
+                { ...variants[8], group: 'Uogienės' },
+            ]);
         });
 
         it('copies all variants to new group', async () => {
             await expect(
                 withinTransaction((session) => copyVariantsData('Uogienės', 'Šaldytos', ['p', 'd'], session))
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 ...variants,
                 { ...variants[1], group: 'Šaldytos' },
                 { ...variants[0], group: 'Šaldytos' },
@@ -831,7 +864,7 @@ describe('variants', () => {
                 await expect(
                     withinTransaction((session) => copyVariantsData(group, newGroup, variantList, session))
                 ).resolves.toBe(false);
-                await expect($all('variants')).resolves.toStrictEqual(variants);
+                await expect(readStoredVariants()).resolves.toStrictEqual(variants);
             }
         );
     });
@@ -841,18 +874,22 @@ describe('variants', () => {
             await expect(withinTransaction((session) => deleteVariantData('Daržovės', 'p', session))).resolves.toBe(
                 true
             );
-            expect((await $all('variants')).find((v) => v.group === 'Daržovės' && v.variant === 'p')).toMatchObject({
-                archivedAt: expect.any(Number),
-            });
+            expect((await readStoredVariants()).find((v) => v.group === 'Daržovės' && v.variant === 'p')).toMatchObject(
+                {
+                    archivedAt: expect.any(Number),
+                }
+            );
         });
 
         it('archives variant of different group', async () => {
             await expect(withinTransaction((session) => deleteVariantData('Uogienės', 'p', session))).resolves.toBe(
                 true
             );
-            expect((await $all('variants')).find((v) => v.group === 'Uogienės' && v.variant === 'p')).toMatchObject({
-                archivedAt: expect.any(Number),
-            });
+            expect((await readStoredVariants()).find((v) => v.group === 'Uogienės' && v.variant === 'p')).toMatchObject(
+                {
+                    archivedAt: expect.any(Number),
+                }
+            );
         });
 
         it.each`
@@ -865,26 +902,21 @@ describe('variants', () => {
             await expect(withinTransaction((session) => deleteVariantData(group, variant, session))).resolves.toBe(
                 false
             );
-            await expect($all('variants')).resolves.toStrictEqual(variants);
+            await expect(readStoredVariants()).resolves.toStrictEqual(variants);
         });
     });
 
-    describe('deleteVariantsGroup', () => {
-        it('does not remove variants when a category is archived', async () => {
-            await expect(withinTransaction((session) => deleteVariantsGroupData('Daržovės', session))).resolves.toBe(
-                false
-            );
-            await expect($all('variants')).resolves.toStrictEqual(variants);
-        });
+    it('hides variants when a category is archived while preserving their stored references', async () => {
+        const database = await db();
+        const before = await database.collection('variants').find().toArray();
 
-        it.each`
-            title                | group
-            ${'group not found'} | ${'Šaldyti'}
-            ${'empty group'}     | ${''}
-        `('does not delete when $title', async ({ group }: { group: string }) => {
-            await expect(withinTransaction((session) => deleteVariantsGroupData(group, session))).resolves.toBe(false);
-            await expect($all('variants')).resolves.toStrictEqual(variants);
-        });
+        await expect(withinTransaction((session) => deleteGroup('Daržovės', session))).resolves.toBe(true);
+
+        await expect(database.collection('variants').find().toArray()).resolves.toStrictEqual(before);
+
+        const visible = await withinTransaction(getVariantsData);
+
+        expect(visible.every(({ group }) => group === 'Uogienės')).toBe(true);
     });
 
     describe('reorderVariants', () => {
@@ -892,7 +924,7 @@ describe('variants', () => {
             await expect(
                 withinTransaction((session) => reorderVariantsData('Uogienės', { p: 1, d: 0 }, session))
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([
+            await expect(readStoredVariants()).resolves.toStrictEqual([
                 { ...variants[0], order: 1 },
                 { ...variants[1], order: 0 },
                 ...variants.slice(2),
@@ -903,7 +935,10 @@ describe('variants', () => {
             await expect(
                 withinTransaction((session) => reorderVariantsData('Uogienės', { p: 1, z: 0 }, session))
             ).resolves.toBe(true);
-            await expect($all('variants')).resolves.toStrictEqual([{ ...variants[0], order: 1 }, ...variants.slice(1)]);
+            await expect(readStoredVariants()).resolves.toStrictEqual([
+                { ...variants[0], order: 1 },
+                ...variants.slice(1),
+            ]);
         });
 
         it.each`
@@ -918,7 +953,7 @@ describe('variants', () => {
             await expect(withinTransaction((session) => reorderVariantsData(group, update, session))).resolves.toBe(
                 false
             );
-            await expect($all('variants')).resolves.toStrictEqual(variants);
+            await expect(readStoredVariants()).resolves.toStrictEqual(variants);
         });
     });
 });

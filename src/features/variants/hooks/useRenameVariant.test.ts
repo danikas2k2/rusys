@@ -1,8 +1,10 @@
 import { renderHook } from '@testing-library/react';
 import { MockData } from '@tests/MockData';
 
+import { CATALOG_CONFLICT } from '~/common/catalog';
 import { useRenameVariant } from '~/features/variants/hooks/useRenameVariant';
 import { trackFaroEvent } from '~/lib/observability/faro';
+import { SchemaError } from '~/schema';
 import { renameVariantAction } from '~/server/actions/variants';
 
 vi.mock(import('~/server/actions/variants'));
@@ -12,6 +14,17 @@ vi.mock(import('~/features/variants/hooks/useGetVariants'), () => ({ useGetVaria
 
 describe('useRenameVariant', () => {
     afterEach(() => vi.clearAllMocks());
+
+    it('refreshes the catalog and reports a guarded edit conflict', async () => {
+        const request = { group: 'Trilitrai', variant: '1l', targetVariant: 'Litras' };
+        const expected = { suffix: '', count: 1, units: 'l' } as const;
+        vi.mocked(renameVariantAction).mockResolvedValueOnce(CATALOG_CONFLICT);
+        const { result } = renderHook(() => useRenameVariant(), { wrapper: MockData });
+
+        await expect(result.current(request, expected)).rejects.toThrow(SchemaError.ConcurrentEdit);
+        expect(renameVariantAction).toHaveBeenCalledExactlyOnceWith(request, expected);
+        expect(refresh).toHaveBeenCalledExactlyOnceWith();
+    });
 
     it('propagates persistence failures and reports only static failure categories', async () => {
         const error = new Error('Sensitive persistence failure for Private group');

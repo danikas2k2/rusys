@@ -1,17 +1,28 @@
 import { noop } from 'lodash';
-import React, { createContext, use, useMemo, useState } from 'react';
+import React, { createContext, use, useCallback, useMemo, useState } from 'react';
+
+import type { Group } from '~/schema';
 
 export const GroupFilterContext = createContext<[string, (v: string) => void]>(['', noop]);
 
 export function GroupFilterWrapper({
     initialState = '',
+    groups,
     children,
-}: React.PropsWithChildren<{ initialState?: string }>) {
-    const [state, setState] = useState(initialState);
-    // useState returns a fresh [state, setState] array every render — memoize it so the
-    // context value stays referentially stable and doesn't force every consumer to re-render
-    // whenever this wrapper re-renders for an unrelated reason.
-    const value = useMemo((): [string, (v: string) => void] => [state, setState], [state]);
+}: React.PropsWithChildren<{ initialState?: string; groups?: readonly Group[] }>) {
+    const [selected, setSelected] = useState(() => {
+        const id = groups?.find(({ group }) => group === initialState)?.id;
+        return { name: initialState, id };
+    });
+    const select = useCallback(
+        (name: string) => {
+            const id = groups?.find(({ group }) => group === name)?.id;
+            setSelected({ name, id });
+        },
+        [groups]
+    );
+    const state = selected.id ? (groups?.find(({ id }) => id === selected.id)?.group ?? selected.id) : selected.name;
+    const value = useMemo((): [string, (v: string) => void] => [state, select], [state, select]);
     return <GroupFilterContext value={value}>{children}</GroupFilterContext>;
 }
 

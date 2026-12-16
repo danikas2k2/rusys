@@ -7,27 +7,12 @@ import { ClientSession } from 'mongodb';
 
 import { buildExportArchive, exportEverything } from '~/server/data/export';
 import { IMAGES_DIR } from '~/server/data/images';
+import { productCatalogFixture } from '~/server/data/tests/productCatalog';
 import { db } from '~/server/db';
 
 const transactionSession = Object.create(ClientSession.prototype) as ClientSession;
 
-const collections = vi.hoisted(() => new Map<string, object[]>());
-
-vi.mock(import('~/server/db'), () => ({
-    db: vi.fn(async () => ({
-        collection: (name: string) => ({
-            insertMany: async (documents: object[]) => {
-                collections.set(name, [...(collections.get(name) ?? []), ...structuredClone(documents)]);
-                return { insertedCount: documents.length };
-            },
-            deleteMany: async () => {
-                collections.delete(name);
-                return { deletedCount: 0 };
-            },
-            find: () => ({ toArray: async () => structuredClone(collections.get(name) ?? []) }),
-        }),
-    })),
-}));
+vi.mock(import('~/server/db'));
 
 const writtenPaths: string[] = [];
 
@@ -52,9 +37,15 @@ describe('catalog export', () => {
             const products = [{ group: 'Produce', name: 'Carrots' }];
             const groups = [{ group: 'Produce', order: 0 }];
             const variants = [{ group: 'Produce', variant: 'kg', order: 0 }];
-            collections.set('products', products);
-            collections.set('groups', groups);
-            collections.set('variants', variants);
+            const database = await db();
+            const { insertedIds } = await database.collection('groups').insertMany(groups);
+            await database.collection('variants').insertMany(
+                variants.map(({ group: _group, ...variant }) => ({
+                    ...variant,
+                    groupId: insertedIds[0].toString(),
+                }))
+            );
+            await productCatalogFixture(database).insertMany(products);
 
             const result = await exportEverything(transactionSession);
 
@@ -73,22 +64,15 @@ describe('catalog export', () => {
     });
 
     describe('buildExportArchive', () => {
+        beforeEach(async () => {
+            await (await db()).collection('groups').insertOne({ group: 'Daržovės', order: 0 });
+        });
+
         it('bundles data.json with products, groups, and variants', async () => {
-            await (
-                await db()
-            )
-                .collection('products')
-                .insertMany([{ group: 'Daržovės', name: 'Morkos' }], { forceServerObjectId: true });
-            await (
-                await db()
-            )
-                .collection('groups')
-                .insertMany([{ group: 'Daržovės', order: 0 }], { forceServerObjectId: true });
-            await (
-                await db()
-            )
-                .collection('variants')
-                .insertMany([{ group: 'Daržovės', variant: 'p', order: 0 }], { forceServerObjectId: true });
+            const database = await db();
+            await productCatalogFixture(database).insertOne({ group: 'Daržovės', name: 'Morkos' });
+            const group = await database.collection('groups').findOne({ group: 'Daržovės' });
+            await database.collection('variants').insertOne({ groupId: group!._id.toString(), variant: 'p', order: 0 });
 
             const buffer = await buildExportArchive(await exportEverything(transactionSession));
             const zip = await JSZip.loadAsync(buffer);
@@ -106,7 +90,7 @@ describe('catalog export', () => {
             await writeTestImage('ef/00/variant.png', 'variant-bytes');
             await writeTestImage('11/22/group.png', 'group-bytes');
 
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     {
                         group: 'Daržovės',
@@ -121,9 +105,7 @@ describe('catalog export', () => {
                 await db()
             )
                 .collection('groups')
-                .insertMany([{ group: 'Daržovės', order: 0, image: '/images/11/22/group.png' }], {
-                    forceServerObjectId: true,
-                });
+                .updateOne({ group: 'Daržovės' }, { $set: { image: '/images/11/22/group.png' } });
 
             const buffer = await buildExportArchive(await exportEverything(transactionSession));
             const zip = await JSZip.loadAsync(buffer);
@@ -137,7 +119,7 @@ describe('catalog export', () => {
             await writeTestImage('ab/cd/thumb.png', 'thumb-bytes');
             await writeTestImage('ef/00/photo.png', 'photo-bytes');
 
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     {
                         group: 'Daržovės',
@@ -157,13 +139,12 @@ describe('catalog export', () => {
         });
 
         it('does not add an entry for an image url with a missing file', async () => {
-            await (
-                await db()
-            )
-                .collection('products')
-                .insertMany([{ group: 'Daržovės', name: 'Morkos', image: '/images/aa/bb/missing.png' }], {
+            await productCatalogFixture(await db()).insertMany(
+                [{ group: 'Daržovės', name: 'Morkos', image: '/images/aa/bb/missing.png' }],
+                {
                     forceServerObjectId: true,
-                });
+                }
+            );
 
             const buffer = await buildExportArchive(await exportEverything(transactionSession));
             const zip = await JSZip.loadAsync(buffer);
@@ -174,7 +155,7 @@ describe('catalog export', () => {
         it('skips a falsy variantImages entry without crashing', async () => {
             await writeTestImage('ab/cd/product.png', 'product-bytes');
 
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     {
                         group: 'Daržovės',
@@ -192,13 +173,12 @@ describe('catalog export', () => {
         });
 
         it('does not add an entry for an externally-hosted image url', async () => {
-            await (
-                await db()
-            )
-                .collection('products')
-                .insertMany([{ group: 'Daržovės', name: 'Morkos', image: 'https://example.com/photo.png' }], {
+            await productCatalogFixture(await db()).insertMany(
+                [{ group: 'Daržovės', name: 'Morkos', image: 'https://example.com/photo.png' }],
+                {
                     forceServerObjectId: true,
-                });
+                }
+            );
 
             const buffer = await buildExportArchive(await exportEverything(transactionSession));
             const zip = await JSZip.loadAsync(buffer);
@@ -209,7 +189,7 @@ describe('catalog export', () => {
         it('does not duplicate an image referenced by multiple products', async () => {
             await writeTestImage('ab/cd/shared.png', 'shared-bytes');
 
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     { group: 'Daržovės', name: 'Morkos', image: '/images/ab/cd/shared.png' },
                     { group: 'Daržovės', name: 'Kopūstai', image: '/images/ab/cd/shared.png' },

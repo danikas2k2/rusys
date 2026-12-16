@@ -5,7 +5,10 @@ import { sendError } from '~/server/api/v1/utils';
 
 export async function handlePutProductVariantImage(req: ApiRequest, res: ApiResponse): Promise<void> {
     try {
-        const body = setVariantImageSchema.pick({ image: true }).strip().parse(req.body);
+        const body = setVariantImageSchema
+            .pick({ image: true, productId: true, variantId: true })
+            .strip()
+            .parse(req.body);
         const request = setVariantImageSchema.parse({ ...body, ...req.params });
         await setVariantImageAction(request);
         res.status(204).end();

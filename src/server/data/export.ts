@@ -7,6 +7,7 @@ import type { ClientSession } from 'mongodb';
 import type { ExportArchiveData, Group, Product, Variant } from '~/schema';
 import { DATA_ENTRY, IMAGES_ENTRY_PREFIX } from '~/server/data/archive';
 import { IMAGES_DIR, resolveImagePath } from '~/server/data/images';
+import { productDisplayStages } from '~/server/data/productStorage';
 import { db } from '~/server/db';
 
 export async function exportEverything(session: ClientSession): Promise<ExportArchiveData> {
@@ -14,11 +15,19 @@ export async function exportEverything(session: ClientSession): Promise<ExportAr
     return {
         products: await d
             .collection<Product>('products')
-            .find({}, { projection: { _id: 0 }, session })
+            .aggregate<Product>([...productDisplayStages(), { $unset: '_id' }], { session })
             .toArray(),
         variants: await d
             .collection<Variant>('variants')
-            .find({}, { projection: { _id: 0 }, session })
+            .aggregate<Variant>(
+                [
+                    { $set: { _groupObjectId: { $convert: { input: '$groupId', to: 'objectId', onError: null } } } },
+                    { $lookup: { from: 'groups', localField: '_groupObjectId', foreignField: '_id', as: '_group' } },
+                    { $set: { group: { $first: '$_group.group' } } },
+                    { $unset: ['_id', '_groupObjectId', '_group', 'groupId'] },
+                ],
+                { session }
+            )
             .toArray(),
         groups: await d
             .collection<Group>('groups')

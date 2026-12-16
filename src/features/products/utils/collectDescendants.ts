@@ -1,15 +1,17 @@
 import type { Product } from '~/schema';
 
-// Walks the parent -> children map to gather every descendant (at any depth) of `name`, in no
-// particular order. Shared by the table (rolled-up totals for a collapsed row) and the grid
-// (rolled-up totals for a collapsed tile).
-export function collectDescendants(name: string, childrenByParent: ReadonlyMap<string, readonly Product[]>): Product[] {
+// Walks the parent-to-children map to gather every descendant of the given product.
+export function collectDescendants(
+    key: string,
+    childrenByParent: ReadonlyMap<string, readonly Product[]>,
+    getKey: (product: Product) => string
+): Product[] {
     const descendants: Product[] = [];
-    const stack = [name];
+    const stack = [key];
     while (stack.length) {
         for (const child of childrenByParent.get(stack.pop()!) ?? []) {
             descendants.push(child);
-            stack.push(child.name);
+            stack.push(getKey(child));
         }
     }
     return descendants;

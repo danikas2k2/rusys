@@ -13,6 +13,7 @@ import type { History, VariantAmount } from '~/schema';
 
 export function AmountHistoryRow({
     h,
+    productId,
     dimmed = false,
     onMoved,
     expandedEntry,
@@ -22,6 +23,7 @@ export function AmountHistoryRow({
     onRefreshFailure,
 }: {
     h: History;
+    productId?: string;
     dimmed?: boolean;
     onMoved?: () => void | Promise<void>;
     expandedEntry?: string | null;
@@ -76,9 +78,11 @@ export function AmountHistoryRow({
                 await moveConsumedToRecycled({
                     group: h.group,
                     name: h.name,
+                    ...(productId ? { productId } : {}),
                     year: h.year ?? 0,
                     sourceSessionId: h.sessionId ?? `${(h.user ?? '').toLowerCase()}:${h.time}`,
                     variant: line.variant,
+                    ...(line.variantId ? { variantId: line.variantId } : {}),
                     amount,
                     flags: {
                         suspicious: line.suspicious,
@@ -120,6 +124,7 @@ export function AmountHistoryRow({
             h.sessionId,
             h.user,
             h.time,
+            productId,
             moveConsumedToRecycled,
             onMoved,
             setExpandedEntry,

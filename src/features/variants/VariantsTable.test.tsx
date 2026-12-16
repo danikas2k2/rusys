@@ -289,6 +289,35 @@ describe('<VariantsTable>', () => {
 
             expect(mockReorderVariants).toHaveBeenCalledWith({ group: 'Uogienės', variants: { d: 0, p: 1 } });
         });
+
+        it('resolves and submits variant and category IDs when reordering a current catalog', async () => {
+            const reorder = vi.fn().mockResolvedValue(undefined);
+            vi.mocked(useReorderVariants).mockReturnValue(reorder);
+            const groupId = '000000000000000000000001';
+            const first = { group: 'Uogienės', groupId, variant: 'd', order: 0, id: '000000000000000000000002' };
+            const second = { ...first, variant: 'p', order: 1, id: '000000000000000000000003' };
+            vi.mocked(useVariants).mockReturnValue([first, second]);
+
+            render(
+                <MockApp>
+                    <VariantsTable />
+                </MockApp>
+            );
+
+            const { resolve, onReorder } = vi.mocked(useReorderHandler).mock.calls[0][0];
+            const reorderedVariant = resolve(second.id);
+
+            expect(reorderedVariant).toMatchObject({ id: second.id, groupId });
+
+            await onReorder([second, first], reorderedVariant);
+
+            expect(reorder).toHaveBeenCalledExactlyOnceWith({
+                group: 'Uogienės',
+                groupId,
+                byId: true,
+                variants: { [second.id]: 0, [first.id]: 1 },
+            });
+        });
     });
 
     describe('renderDragOverlay', () => {

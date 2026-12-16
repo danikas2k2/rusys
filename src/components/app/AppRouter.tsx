@@ -20,10 +20,6 @@ function QuickFilterLayout({ children }: React.PropsWithChildren) {
     );
 }
 
-function GroupFilterLayout({ children, initialGroup }: React.PropsWithChildren<{ initialGroup: string }>) {
-    return <GroupFilterWrapper initialState={initialGroup}>{children}</GroupFilterWrapper>;
-}
-
 export function AppRouter() {
     const pathname = usePathname();
     const previousPage = useRef<string | undefined>(undefined);
@@ -49,8 +45,8 @@ export function AppRouter() {
     const page = pathname === Links.VARIANTS ? <VariantsPage /> : <ProductsPage />;
 
     return (
-        <GroupFilterLayout initialGroup={initialGroup}>
+        <GroupFilterWrapper initialState={initialGroup} groups={groups}>
             <QuickFilterLayout>{page}</QuickFilterLayout>
-        </GroupFilterLayout>
+        </GroupFilterWrapper>
     );
 }

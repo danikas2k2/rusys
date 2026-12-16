@@ -667,5 +667,23 @@
   },
   "Product name must be a string": {
     "lt-LT": "Produkto pavadinimas turi būti tekstas"
+  },
+  "The data changed while you were editing. Review the latest values and try again.": {
+    "lt-LT": "Redaguojant duomenys pasikeitė. Peržiūrėkite naujausias reikšmes ir bandykite dar kartą."
+  },
+  "Use latest values": {
+    "lt-LT": "Naudoti naujausias reikšmes"
+  },
+  "Keep my edits": {
+    "lt-LT": "Palikti mano pakeitimus"
+  },
+  "This item was renamed, moved or removed. Reopen it from the updated list to continue.": {
+    "lt-LT": "Įrašas pervadintas, perkeltas arba pašalintas. Norėdami tęsti, atverkite jį iš atnaujinto sąrašo."
+  },
+  "There is less stock available now. Adjust the quantities to save your changes.": {
+    "lt-LT": "Likutis sumažėjo. Pakoreguokite kiekius, kad galėtumėte išsaugoti pakeitimus."
+  },
+  "There is less stock available now. Cancel and select the variants again.": {
+    "lt-LT": "Likutis sumažėjo. Atšaukite perkėlimą ir pasirinkite variantus iš naujo."
   }
 }

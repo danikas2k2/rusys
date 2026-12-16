@@ -10,7 +10,8 @@ import { ProductBox } from '~/features/products/ProductBox';
 import { ProductOption } from '~/features/products/ProductOption';
 import { useLabels } from '~/lib/hooks/useLabels';
 import { trackFaroEvent } from '~/lib/observability/faro';
-import type { Product, VariantAmount } from '~/schema';
+import { getErrorMessage } from '~/lib/utils/errors';
+import { SchemaError, type Product, type VariantAmount } from '~/schema';
 import { useGroups } from '~/store/groups';
 import { useProducts } from '~/store/products';
 
@@ -20,18 +21,26 @@ const GROUP_PREFIX = ':group:';
 const PRODUCT_PREFIX = ':product:';
 const NEW_PRODUCT = ':new-product';
 
+function productOptionKey(product: Pick<Product, 'id' | 'group' | 'name'>): string {
+    return product.id ? `${PRODUCT_PREFIX}${product.id}` : `${PRODUCT_PREFIX}${product.group}:${product.name}`;
+}
+
 function buildProductOptionNodes(
     products: readonly Product[],
     group: string,
-    excludedName: string | undefined
+    excludedName: string | undefined,
+    excludedId: string | undefined
 ): { product: Product; depth: number }[] {
-    const allowed = products.filter((product) => product.group === group && product.name !== excludedName);
-    const names = new Set(allowed.map((product) => product.name));
+    const allowed = products.filter(
+        (product) => product.group === group && (excludedId ? product.id !== excludedId : product.name !== excludedName)
+    );
+    const parents = new Set(allowed.map((product) => product.id ?? product.name));
     const childrenByParent = new Map<string, Product[]>();
     const roots: Product[] = [];
     for (const product of allowed) {
-        if (product.parent && names.has(product.parent)) {
-            childrenByParent.set(product.parent, [...(childrenByParent.get(product.parent) ?? []), product]);
+        const parent = product.parentId ?? product.parent;
+        if (parent && parents.has(parent)) {
+            childrenByParent.set(parent, [...(childrenByParent.get(parent) ?? []), product]);
         } else {
             roots.push(product);
         }
@@ -41,7 +50,7 @@ function buildProductOptionNodes(
     const addNodes = (items: readonly Product[], depth: number) => {
         for (const product of items) {
             nodes.push({ product, depth });
-            addNodes(childrenByParent.get(product.name) ?? [], depth + 1);
+            addNodes(childrenByParent.get(product.id ?? product.name) ?? [], depth + 1);
         }
     };
     addNodes(roots, 0);
@@ -51,8 +60,10 @@ function buildProductOptionNodes(
 interface MoveVariantsBoxProps {
     group: string;
     name: string;
+    productId?: string;
     year: number;
     amounts: readonly VariantAmount[];
+    stockChanged?: boolean;
     onCancel: () => void;
     onMoved: () => void;
 }
@@ -60,8 +71,10 @@ interface MoveVariantsBoxProps {
 export function MoveVariantsBox({
     group,
     name,
+    productId,
     year,
     amounts,
+    stockChanged = false,
     onCancel,
     onMoved,
 }: MoveVariantsBoxProps): React.ReactElement {
@@ -74,6 +87,7 @@ export function MoveVariantsBox({
     const [dropdownOpened, setDropdownOpened] = useState(false);
     const [addingProduct, setAddingProduct] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [conflict, setConflict] = useState(false);
 
     const groupImageByName = useMemo(() => new Map(groups.map((entry) => [entry.group, entry.image])), [groups]);
     const groupNames = useMemo(
@@ -87,28 +101,23 @@ export function MoveVariantsBox({
             const groupProductNodes = buildProductOptionNodes(
                 products,
                 groupName,
-                groupName === group ? name : undefined
+                groupName === group ? name : undefined,
+                productId
             );
             if (!groupProductNodes.length && groupName !== group) {
                 continue;
             }
             result.push({ value: `${GROUP_PREFIX}${groupName}`, label: groupName, disabled: true });
             for (const node of groupProductNodes) {
-                const value = `${PRODUCT_PREFIX}${node.product.group}:${node.product.name}`;
+                const value = productOptionKey(node.product);
                 result.push({ value, label: node.product.name });
                 nodesByValue.set(value, node);
             }
         }
         return { options: result, productNodesByValue: nodesByValue };
-    }, [_, group, groupNames, name, products]);
+    }, [_, group, groupNames, name, productId, products]);
 
-    const targetProduct = useMemo(() => {
-        if (!target?.startsWith(PRODUCT_PREFIX)) {
-            return undefined;
-        }
-        const [targetGroup, targetName] = target.slice(PRODUCT_PREFIX.length).split(':', 2);
-        return products.find((product) => product.group === targetGroup && product.name === targetName);
-    }, [products, target]);
+    const targetProduct = target ? productNodesByValue.get(target)?.product : undefined;
 
     const handleTargetChange = useCallback((value: string | null) => {
         if (value === NEW_PRODUCT) {
@@ -118,10 +127,10 @@ export function MoveVariantsBox({
         trackFaroEvent('form_field_changed', { form: 'move_variants', field: 'target' });
         setTarget(value);
     }, []);
-    const handleNewProductClose = useCallback((newGroup?: string, newName?: string) => {
+    const handleNewProductClose = useCallback((newGroup?: string, newName?: string, id?: string) => {
         setAddingProduct(false);
         if (newGroup && newName) {
-            setTarget(`${PRODUCT_PREFIX}${newGroup}:${newName}`);
+            setTarget(productOptionKey({ group: newGroup, name: newName, id }));
             setDropdownOpened(false);
         }
     }, []);
@@ -130,18 +139,21 @@ export function MoveVariantsBox({
         onCancel();
     }, [onCancel]);
     const handleMove = useCallback(async () => {
-        if (!targetProduct) {
+        if (!targetProduct || stockChanged) {
             return;
         }
         trackFaroEvent('form_submitted', { form: 'move_variants' });
         setSubmitting(true);
+        setConflict(false);
         try {
             await transferAmounts({
                 group,
                 name,
+                ...(productId ? { productId } : {}),
                 year,
                 targetGroup: targetProduct.group,
                 targetName: targetProduct.name,
+                ...(targetProduct.id ? { targetProductId: targetProduct.id } : {}),
                 amounts,
             });
             trackFaroEvent('form_result', { form: 'move_variants', result: 'success' });
@@ -149,11 +161,15 @@ export function MoveVariantsBox({
             onMoved();
         } catch (error) {
             trackFaroEvent('form_result', { form: 'move_variants', result: 'error' });
-            throw error;
+            if (getErrorMessage(error) === SchemaError.ConcurrentEdit) {
+                setConflict(true);
+            } else {
+                throw error;
+            }
         } finally {
             setSubmitting(false);
         }
-    }, [amounts, group, name, onMoved, targetProduct, transferAmounts, year]);
+    }, [amounts, group, name, onMoved, productId, stockChanged, targetProduct, transferAmounts, year]);
 
     const targetIsOtherGroup = !!targetProduct && targetProduct.group !== group;
 
@@ -196,6 +212,16 @@ export function MoveVariantsBox({
                         );
                     }}
                 />
+                {stockChanged && (
+                    <Alert color="yellow" role="alert">
+                        {_('There is less stock available now. Cancel and select the variants again.')}
+                    </Alert>
+                )}
+                {conflict && !stockChanged && (
+                    <Alert color="yellow" role="alert">
+                        {_(SchemaError.ConcurrentEdit)}
+                    </Alert>
+                )}
                 {targetIsOtherGroup && (
                     <Alert color="blue" variant="light">
                         <Text size="sm">
@@ -217,7 +243,7 @@ export function MoveVariantsBox({
                         size="sm"
                         leftSection={<MoveIcon size={16} />}
                         onClick={handleMove}
-                        disabled={!targetProduct || submitting}
+                        disabled={!targetProduct || stockChanged || submitting}
                         loading={submitting}
                     >
                         {_('Move')}

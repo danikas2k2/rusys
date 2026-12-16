@@ -2,6 +2,18 @@ import { buildProductGridTree } from '~/features/products/utils/buildProductGrid
 import type { Product } from '~/schema';
 
 describe('buildProductGridTree', () => {
+    it('keeps an expanded parent and its children together when the parent is renamed', () => {
+        const id = '000000000000000000000001';
+        const parent: Product = { group: 'Fruit', name: 'Renamed', id };
+        const replacement: Product = { group: 'Fruit', name: 'Original', id: '000000000000000000000002' };
+        const child: Product = { group: 'Fruit', name: 'Child', parent: 'Original', parentId: id };
+        const [node, other] = buildProductGridTree([parent, replacement, child], new Set([id]));
+
+        expect(node.expanded).toBe(true);
+        expect(node.children.map(({ product }) => product)).toEqual([child]);
+        expect(other.children).toEqual([]);
+    });
+
     it('builds a leaf node for a product with no parent and no children', () => {
         const product: Product = {
             group: 'Uogienės',
