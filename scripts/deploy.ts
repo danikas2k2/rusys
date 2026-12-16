@@ -83,7 +83,6 @@ const requiredBuildSources = [
     'docker/backup/Dockerfile',
     'scripts/backup/run.sh',
     'scripts/backup/scheduler.sh',
-    'scripts/migrate-catalog.ts',
     'docker/compose.yaml',
     'docker/nginx.conf.template',
     'docker/maintenance.html',
@@ -176,6 +175,31 @@ echo ${shellQuote(`${name} did not become healthy.`)} >&2
 exit 1
 `);
     console.log(`✅ ${name} is healthy.`);
+}
+
+/** Check the stored marker in a fresh process, including for an already-running rollback slot. */
+function checkCatalogSchema(connection: Connection, slot: Slot, version: string) {
+    if (!/^[1-9]\d*$/.test(version)) {
+        throw new Error('Invalid catalog schema version.');
+    }
+    const probe = `const { MongoClient } = require('mongodb');
+async function check() {
+    const client = new MongoClient(process.env.DB || '', { serverSelectionTimeoutMS: 10000 });
+    try {
+        await client.connect();
+        const marker = await client.db(process.env.DB_NAME || undefined).collection('schemaMigrations')
+            .findOne({ _id: 'catalog' }, { readConcern: { level: 'majority' } });
+        if (!marker || marker.version !== ${version}) process.exitCode = 1;
+    } finally {
+        await client.close();
+    }
+}
+check().catch(() => { process.exitCode = 1; });`;
+    connection.remote(`docker exec ${shellQuote(`rusys-app-${slot}`)} node -e ${shellQuote(probe)} >/dev/null 2>&1 || {
+    echo 'The database catalog schema is incompatible with the application.' >&2
+    exit 1
+}
+`);
 }
 
 function waitCatalogReady(connection: Connection, slot: Slot) {
@@ -374,12 +398,6 @@ exit 1
     });
 }
 
-function catalogMigration(connection: Connection, slot: Slot, command: 'check' | 'apply'): string {
-    return connection
-        .remote(`${compose} run --rm -T --no-deps rusys-app-${slot} node /app/migrate-catalog.mjs ${command}\n`)
-        .trim();
-}
-
 function compatibilityLabel(connection: Connection, slot: Slot): string {
     const label = connection
         .remote(
@@ -445,7 +463,6 @@ export function deploy(config?: DeployConfig) {
                     ['scripts/backup/run.sh', 'scripts/backup/scheduler.sh'],
                     deployExcludes
                 );
-                connection.upload('scripts/', ['scripts/migrate-catalog.ts']);
                 connection.upload(
                     'docker/',
                     ['docker/'],
@@ -497,39 +514,14 @@ export function deploy(config?: DeployConfig) {
                     `${compose} build --build-arg CATALOG_SCHEMA_VERSION=${CATALOG_SCHEMA_VERSION} rusys-app-${candidate}\n`,
                     true
                 );
-                const migration = catalogMigration(connection, candidate, 'check');
-                if (migration !== 'pending' && migration !== 'current') {
-                    throw new Error('The candidate did not report a valid catalog schema status.');
-                }
-
-                if (migration === 'pending' || target.maintenance) {
+                if (target.maintenance) {
                     const previousWorkers = gatewayWorkerPids(connection);
-                    const previousConfig = target.maintenance
-                        ? undefined
-                        : connection.remote('cat .deploy/nginx/default.conf\n');
                     showMaintenance(connection, previous, 'updating');
                     maintenanceSlot = previous;
-                    try {
-                        waitForGatewayWorkers(connection, previousWorkers);
-                    } catch (error) {
-                        // Only a fresh window in this attempt proves both slots and the schema
-                        // are still in their original state.
-                        if (previousConfig !== undefined) {
-                            try {
-                                reloadGateway(connection, previousConfig, () => waitGateway(connection));
-                                maintenanceSlot = undefined;
-                            } catch (restoreError) {
-                                console.error('Failed to restore the previous application route:', restoreError);
-                            }
-                        }
-                        throw error;
-                    }
+                    waitForGatewayWorkers(connection, previousWorkers);
                     connection.remote(`grep -Fxq '# rusys-catalog-maintenance: updating:${previous}' .deploy/nginx/default.conf
 ${compose} stop rusys-app-${previous} rusys-app-${candidate}
 `);
-                    if (migration === 'pending') {
-                        catalogMigration(connection, candidate, 'apply');
-                    }
                 }
 
                 console.log(`🚀 Starting rusys-app-${candidate}...`);
@@ -537,6 +529,7 @@ ${compose} stop rusys-app-${previous} rusys-app-${candidate}
                     `docker compose --env-file .env -f docker/compose.yaml up -d --no-deps --no-build --force-recreate rusys-app-${candidate}\n`
                 );
                 waitHealthy(connection, `rusys-app-${candidate}`);
+                checkCatalogSchema(connection, candidate, String(CATALOG_SCHEMA_VERSION));
                 waitCatalogReady(connection, candidate);
                 const previousWorkers = maintenanceSlot ? [] : gatewayWorkerPids(connection);
                 switchTo(connection, candidate);
@@ -601,7 +594,7 @@ export function rollback(config?: DeployConfig) {
                 const previous: Slot = target.slot === 'blue' ? 'green' : 'blue';
                 const currentSchema = compatibilityLabel(connection, target.slot);
                 const rollbackSchema = compatibilityLabel(connection, previous);
-                if (!/^\d+$/.test(currentSchema) || currentSchema !== rollbackSchema) {
+                if (!/^[1-9]\d*$/.test(currentSchema) || currentSchema !== rollbackSchema) {
                     throw new Error('The previous application uses an incompatible catalog schema.');
                 }
                 const container = `rusys-app-${previous}`;
@@ -610,13 +603,7 @@ export function rollback(config?: DeployConfig) {
                     connection.remote(`docker start ${container}\n`);
                 }
                 waitHealthy(connection, container);
-                if (
-                    currentSchema !== '0' &&
-                    connection.remote(`docker exec ${container} node /app/migrate-catalog.mjs check\n`).trim() !==
-                        'current'
-                ) {
-                    throw new Error('The previous application cannot use the current catalog schema.');
-                }
+                checkCatalogSchema(connection, previous, currentSchema);
                 waitCatalogReady(connection, previous);
                 switchTo(connection, previous);
                 console.log(`Rolled back to application slot: ${previous}`);
