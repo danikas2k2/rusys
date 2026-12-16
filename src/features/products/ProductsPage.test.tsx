@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import { MockApp } from '@tests/MockApp';
 import type { Mocked } from 'vitest';
 
-import React from 'react';
+import type React from 'react';
 
 import { Page } from '~/features/common/Page';
 import { useDeleteProduct } from '~/features/products/hooks/useDeleteProduct';

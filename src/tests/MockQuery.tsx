@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import React from 'react';
+import type React from 'react';
 
 import { IdentityProvider } from '~/components/app/IdentityContext';
 import type { InitialAppData } from '~/components/app/initialData';

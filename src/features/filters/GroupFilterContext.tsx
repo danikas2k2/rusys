@@ -1,5 +1,6 @@
 import { noop } from 'lodash';
-import React, { createContext, use, useCallback, useMemo, useState } from 'react';
+import type React from 'react';
+import { createContext, use, useCallback, useMemo, useState } from 'react';
 
 import type { Group } from '~/schema';
 

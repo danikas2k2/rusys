@@ -1,4 +1,5 @@
-import React, { createContext, use, useCallback, useEffect, useMemo, useRef } from 'react';
+import type React from 'react';
+import { createContext, use, useCallback, useEffect, useMemo, useRef } from 'react';
 
 import type { InitialResource } from '~/components/app/initialData';
 import { trackFaroEvent } from '~/lib/observability/faro';

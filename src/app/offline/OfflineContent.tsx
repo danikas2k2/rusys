@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import type React from 'react';
 
 import { Label } from '~/components/common/Label';
 import { LocaleContext } from '~/components/runtime/LocaleContext';

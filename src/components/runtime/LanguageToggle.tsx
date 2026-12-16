@@ -1,7 +1,8 @@
 import { Center, Switch } from '@mantine/core';
 import { LT, US } from 'country-flag-icons/react/3x2';
 import { useTranslations } from 'next-intl';
-import React, { use } from 'react';
+import type React from 'react';
+import { use } from 'react';
 
 import { refreshOfflinePage } from '~/components/app/ServiceWorker/Registration';
 import { IconButtonTooltip } from '~/components/common/IconButtonTooltip';

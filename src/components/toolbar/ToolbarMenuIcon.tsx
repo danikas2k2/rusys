@@ -1,5 +1,5 @@
 import { ThemeIcon } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 
 export function ToolbarMenuIcon({ children }: React.PropsWithChildren): React.ReactElement {
     return (

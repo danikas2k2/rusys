@@ -3,7 +3,7 @@ import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { MockTheme } from '@tests/MockTheme';
 
 import { Table } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 
 import { useSetActiveContent } from '~/components/runtime/ActiveContentContext';
 import { SortableRow } from '~/components/table/SortableRow';

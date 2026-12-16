@@ -1,7 +1,8 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { Table } from '@mantine/core';
-import React, { cloneElement } from 'react';
+import type React from 'react';
+import { cloneElement } from 'react';
 
 import type { ActiveContentData } from '~/components/runtime/ActiveContentContext';
 import type { DraggableRowProps } from '~/components/table/DraggableRow';

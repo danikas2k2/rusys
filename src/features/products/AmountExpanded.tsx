@@ -1,6 +1,7 @@
 import { ActionIcon, Button, Flex, Group, Modal, Stack, Textarea } from '@mantine/core';
 import { DatePicker, type DateStringValue } from '@mantine/dates';
-import React, { useState } from 'react';
+import type React from 'react';
+import { useState } from 'react';
 
 import { AddExpiryIcon, HomeIcon, SuspiciousIcon } from '@icons';
 

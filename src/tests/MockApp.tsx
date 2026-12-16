@@ -1,7 +1,7 @@
 import { MockActiveContent } from '@tests/MockActiveContent';
 import { MockPage } from '@tests/MockPage';
 
-import React from 'react';
+import type React from 'react';
 
 export function MockApp({
     theme,

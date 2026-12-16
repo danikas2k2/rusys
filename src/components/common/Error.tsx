@@ -1,5 +1,5 @@
 import { Alert, Center } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 
 import { PageErrorIcon } from '@icons';
 

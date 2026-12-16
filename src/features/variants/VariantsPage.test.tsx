@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import { MockData } from '@tests/MockData';
 import { MockTheme } from '@tests/MockTheme';
 
-import React from 'react';
+import type React from 'react';
 
 import { Page } from '~/features/common/Page';
 import { VariantsPage } from './VariantsPage';

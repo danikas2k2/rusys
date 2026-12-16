@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
 
-import React from 'react';
+import type React from 'react';
 
 import { ErrorBoundary, reloadPage } from '~/components/runtime/ErrorBoundary';
 import { MockTheme } from '~/tests/MockTheme';

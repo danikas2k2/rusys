@@ -3,7 +3,7 @@ import user from '@testing-library/user-event';
 import { MockActiveContent } from '@tests/MockActiveContent';
 import { MockTheme } from '@tests/MockTheme';
 
-import React from 'react';
+import type React from 'react';
 
 import { ImportMenuItem } from '~/components/toolbar/items/ImportMenuItem';
 

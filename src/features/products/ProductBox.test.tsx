@@ -3,7 +3,7 @@ import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { getGroupsFixture, getProductsFixture, getVariantsFixture } from '@tests/fixtures';
 import { MockThemeData } from '@tests/MockThemeData';
 
-import React from 'react';
+import type React from 'react';
 
 import { GroupFilterWrapper } from '~/features/filters/GroupFilterContext';
 import { useUpdateGroup } from '~/features/groups/hooks/useUpdateGroup';

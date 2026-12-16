@@ -1,5 +1,6 @@
 import { usePathname } from 'next/navigation';
-import React, { use, useEffect, useRef } from 'react';
+import type React from 'react';
+import { use, useEffect, useRef } from 'react';
 
 import { AmountViewWrapper } from '~/components/amounts/AmountViewContext';
 import { InitialGroupContext } from '~/components/app/InitialGroupContext';

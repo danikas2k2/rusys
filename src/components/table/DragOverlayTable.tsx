@@ -1,5 +1,5 @@
 import { Table } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 
 export function DragOverlayTable({
     columns,

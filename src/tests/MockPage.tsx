@@ -1,7 +1,7 @@
 import { MockRoute } from '@tests/MockRoute';
 import { MockThemeData } from '@tests/MockThemeData';
 
-import React from 'react';
+import type React from 'react';
 
 export function MockPage({
     theme,

@@ -1,5 +1,6 @@
 import { Alert, Button, Group, Modal, type ButtonProps, type ModalProps } from '@mantine/core';
-import React, { cloneElement, useCallback, useState } from 'react';
+import type React from 'react';
+import { cloneElement, useCallback, useState } from 'react';
 
 import { CancelIcon, ConfirmationDialogIcon, ConfirmIcon, ErrorAlertIcon } from '@icons';
 

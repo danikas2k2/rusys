@@ -3,7 +3,7 @@ import user from '@testing-library/user-event';
 import { MockApp } from '@tests/MockApp';
 
 import { rem } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 
 import { MAX_IMAGE_FILE_MB } from '~/common/utils/files';
 import { ImageDropzone } from '~/components/images/ImageDropzone';

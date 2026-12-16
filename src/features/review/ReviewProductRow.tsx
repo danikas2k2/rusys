@@ -1,5 +1,6 @@
 import { Checkbox, Group, Table, Title } from '@mantine/core';
-import React, { useCallback } from 'react';
+import type React from 'react';
+import { useCallback } from 'react';
 
 import { ProductAvatar } from '~/features/products/ProductAvatar';
 import { reviewProductKey } from '~/features/review/reviewIdentity';
