@@ -35,7 +35,7 @@ function VariantsRowComponent({
 
     return (
         <SortableRow
-            id={getId(variant.group, variant.variant)}
+            id={variant.id ?? getId(variant.group, variant.variant)}
             data={variant}
             data-group={variant.group}
             disabled={reordering || dragDisabled || hidden}

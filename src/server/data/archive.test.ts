@@ -8,6 +8,7 @@ import { serializedArchiveDataSchema } from '~/schema';
 import { buildExportArchive, exportEverything } from '~/server/data/export';
 import { IMAGES_DIR } from '~/server/data/images';
 import { readImportArchive } from '~/server/data/import';
+import { productCatalogFixture } from '~/server/data/tests/productCatalog';
 import { db } from '~/server/db';
 
 const transactionSession = Object.create(ClientSession.prototype) as ClientSession;
@@ -33,9 +34,13 @@ describe('catalog archive compatibility', () => {
     });
 
     describe('round trip', () => {
+        beforeEach(async () => {
+            await (await db()).collection('groups').insertOne({ group: 'Daržovės', order: 0 });
+        });
+
         it('the real schema accepts a product with image and variantImages fields', async () => {
             await writeTestImage('ac/dd/compat-product.png', 'product-bytes');
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     {
                         group: 'Daržovės',
@@ -55,7 +60,7 @@ describe('catalog archive compatibility', () => {
 
         it('the real schema accepts a product with image, photo, and variantPhotos fields', async () => {
             await writeTestImage('ac/dd/compat-thumb.png', 'thumb-bytes');
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     {
                         group: 'Daržovės',
@@ -76,7 +81,7 @@ describe('catalog archive compatibility', () => {
         });
 
         it('the real schema accepts updates/undates amounts with suspicious, home, and expiresAt flags', async () => {
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     {
                         group: 'Daržovės',
@@ -114,7 +119,7 @@ describe('catalog archive compatibility', () => {
         });
 
         it('the real schema accepts explicit null suspicious/home/expiresAt left by an older app version', async () => {
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     {
                         group: 'Daržovės',
@@ -151,7 +156,7 @@ describe('catalog archive compatibility', () => {
         });
 
         it('the real schema accepts a sub-product with a parent field', async () => {
-            await (await db()).collection('products').insertMany(
+            await productCatalogFixture(await db()).insertMany(
                 [
                     { group: 'Daržovės', name: 'Morkos' },
                     { group: 'Daržovės', name: 'Morkos (Zewa)', parent: 'Morkos' },

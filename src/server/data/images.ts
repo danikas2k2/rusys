@@ -6,11 +6,10 @@ import sharp from 'sharp';
 
 import { IMAGE_EXTENSION_BY_MIME_TYPE } from '~/common/utils/files';
 import { SchemaError } from '~/schema';
+import { IMAGES_DIR, IMAGES_URL_PATH, resolveImagePath, shardedPath } from '~/server/data/imagePaths';
 import { withSpan } from '~/server/tracing';
 
-// Mounted as a persistent Docker volume in production - see docker/compose.yaml
-export const IMAGES_DIR = path.resolve(/*turbopackIgnore: true*/ process.env.IMAGES_DIR ?? 'images');
-export const IMAGES_URL_PATH = '/images';
+export { IMAGES_DIR, IMAGES_URL_PATH, resolveImagePath, shardedPath } from '~/server/data/imagePaths';
 
 const DATA_URL_PATTERN = /^data:([^;]+);base64,(.+)$/;
 
@@ -19,12 +18,6 @@ const DATA_URL_PATTERN = /^data:([^;]+);base64,(.+)$/;
 const ICON_MAX_SIZE = 512;
 const ICON_MIN_ASPECT = 0.75;
 const ICON_MAX_ASPECT = 1.33;
-
-// Shards files across 256*256 sub-directories by uid prefix (like a content-addressable store),
-// so a single directory never accumulates a huge, unbrowsable number of files.
-export function shardedPath(uid: string, extension: string): string {
-    return path.join(/*turbopackIgnore: true*/ uid.slice(0, 2), uid.slice(2, 4), `${uid}.${extension}`);
-}
 
 export async function saveImage(dataUrl: string): Promise<string> {
     return withSpan('image.save', async () => {
@@ -61,22 +54,8 @@ async function removeEmptyDirs(dir: string): Promise<void> {
     await removeEmptyDirs(path.dirname(dir));
 }
 
-// Resolves an /images/... URL to its on-disk path, or undefined if the url isn't a local image.
-export function resolveImagePath(url?: string): string | undefined {
-    if (!url?.startsWith(`${IMAGES_URL_PATH}/`)) {
-        return undefined;
-    }
-    const relativePath = url.slice(IMAGES_URL_PATH.length + 1);
-    if (relativePath.includes('\\') || relativePath.split('/').some((part) => part.startsWith('.'))) {
-        return undefined;
-    }
-
-    const filePath = path.resolve(/*turbopackIgnore: true*/ IMAGES_DIR, relativePath);
-    return filePath.startsWith(IMAGES_DIR + path.sep) ? filePath : undefined;
-}
-
 export async function deleteImage(url?: string): Promise<void> {
-    const filePath = resolveImagePath(url);
+    const filePath = resolveImagePath(url, IMAGES_DIR);
     if (!filePath) {
         return;
     }
@@ -124,7 +103,7 @@ export interface ClassifiedImage {
 // thumbnail (returned as `image`) when it's a photo (kept in full as `photo`). Used after a fresh upload.
 export async function classifyImage(url: string): Promise<ClassifiedImage> {
     return withSpan('image.classify', async () => {
-        const filePath = resolveImagePath(url);
+        const filePath = resolveImagePath(url, IMAGES_DIR);
         if (!filePath || !(await isPhotoSized(filePath))) {
             return { image: url };
         }

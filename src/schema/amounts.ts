@@ -1,7 +1,7 @@
 import z from 'zod';
 
 import { SchemaError } from '~/schema/errors';
-import { validGroupName, validProductName, validVariantName } from '~/schema/names';
+import { catalogIdSchema, validGroupName, validProductName, validVariantName } from '~/schema/names';
 import { validYear } from '~/schema/year';
 
 /**
@@ -11,6 +11,7 @@ import { validYear } from '~/schema/year';
  */
 export const variantAmountSchema = z.strictObject({
     variant: validVariantName,
+    variantId: catalogIdSchema.optional(),
     amount: z.number(SchemaError.InvalidRequest),
     recycled: z.boolean(SchemaError.InvalidRequest).optional(),
     suspicious: z.boolean(SchemaError.InvalidRequest).optional(),
@@ -43,6 +44,7 @@ export type GroupAmounts = z.infer<typeof groupAmountsSchema>;
 /** Product quantity projection with a numeric year and optional image references; empty amount lists are valid. */
 export const productAmountsSchema = groupAmountsSchema.extend({
     name: validProductName,
+    productId: catalogIdSchema.optional(),
     year: validYear,
     image: z.string().optional(),
     photo: z.string().optional(),

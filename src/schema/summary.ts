@@ -6,6 +6,7 @@ import { productSchema } from '~/schema/products';
 /** Summary projection with optional readonly yearly stock, image references, and a client-only loaded history cache. */
 export const summarySchema = productSchema
     .pick({
+        id: true,
         group: true,
         name: true,
         history: true,

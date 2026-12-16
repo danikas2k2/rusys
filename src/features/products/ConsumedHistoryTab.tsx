@@ -1,6 +1,7 @@
 import { Divider, Flex, Loader, Table } from '@mantine/core';
 import React, { useEffect, useState } from 'react';
 
+import { matchesProduct, productKeyParts } from '~/common/catalog';
 import { Label } from '~/components/common/Label';
 import { useActiveContent } from '~/components/runtime/ActiveContentContext';
 import { ConsumedHistoryRow } from '~/features/products/ConsumedHistoryRow';
@@ -16,13 +17,15 @@ export function ConsumedHistoryTab() {
     const activeData = active?.data;
     const group = activeData?.group ?? '';
     const name = activeData?.name ?? '';
+    const productId = activeData?.productId;
     const year = activeData?.year ?? 0;
     const [failedKey, setFailedKey] = useState<string>();
-    const key = JSON.stringify([group, name, year]);
+    const request = { year, group, name, ...(productId ? { productId } : {}) };
+    const key = JSON.stringify([...productKeyParts(request), year]);
 
-    const revision = useHistoryRevision({ group, name });
-    const loader = useGetConsumedHistory({ year, group, name });
-    const summary = useSummary().find((item) => item.group === group && item.name === name);
+    const revision = useHistoryRevision(request);
+    const loader = useGetConsumedHistory(request);
+    const summary = useSummary().find((item) => matchesProduct(item, request));
     const history = summary?.history?.[year];
 
     // Each summary product-year owns its cache. Returning to a visited year displays it right

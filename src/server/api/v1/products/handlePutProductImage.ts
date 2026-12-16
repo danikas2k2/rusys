@@ -5,7 +5,7 @@ import { sendError } from '~/server/api/v1/utils';
 
 export async function handlePutProductImage(req: ApiRequest, res: ApiResponse): Promise<void> {
     try {
-        const body = setProductImageSchema.pick({ image: true }).strip().parse(req.body);
+        const body = setProductImageSchema.pick({ image: true, productId: true }).strip().parse(req.body);
         const request = setProductImageSchema.parse({ ...body, ...req.params });
         await setProductImageAction(request);
         res.status(204).end();

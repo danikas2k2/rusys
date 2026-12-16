@@ -38,7 +38,7 @@ export function GroupsRow({
 
     return (
         <SortableRow
-            id={group.group}
+            id={group.id ?? group.group}
             data={group}
             disabled={reordering || dragDisabled || hidden}
             swipeable={false}

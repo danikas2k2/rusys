@@ -1,7 +1,7 @@
 import { expect, test } from '@tests/fixtures/test';
 import { openProduct, productTile } from '@tests/helpers/ui';
 
-import type { Product } from '~/schema';
+import type { StoredProduct } from '~/server/data/productStorage';
 
 test.describe('consumption in the product dialog', () => {
     test.use({ scenario: 'history' });
@@ -41,7 +41,7 @@ test.describe('consumption in the product dialog', () => {
             await dialog.getByRole('button', { name: /Pakartoti/ }).click();
             await expectHistoryOpacity('1');
             await expect(productTile(page, 'Avietės')).toContainText('2');
-            const saved = await db.collection<Product>('products').findOne({ group: 'Uogienės', name: 'Avietės' });
+            const saved = await db.collection<StoredProduct>('products').findOne({ name: 'Avietės' });
             expect(saved?.years?.[0]?.amounts?.[0]?.amount).toBe(2);
             expect(saved?.updates?.at(-1)?.comment).toBe('History cache test');
 

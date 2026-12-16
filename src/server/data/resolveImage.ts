@@ -1,4 +1,29 @@
+import { MongoError } from 'mongodb';
+
 import { classifyImage, deleteImages, saveImage, type ClassifiedImage } from '~/server/data/images';
+
+export type DeferImageDeletion = (when: 'commit' | 'abort', image?: string, photo?: string) => void;
+
+/** Keep the previous image available until the database has confirmed the replacement. */
+export async function withDeferredImageDeletion(apply: (defer: DeferImageDeletion) => Promise<void>): Promise<void> {
+    const files = { commit: new Set<string>(), abort: new Set<string>() };
+    try {
+        await apply((when, image, photo) => {
+            if (image) {
+                files[when].add(image);
+            }
+            if (photo) {
+                files[when].add(photo);
+            }
+        });
+    } catch (error) {
+        if (!(error instanceof MongoError && error.hasErrorLabel('UnknownTransactionCommitResult'))) {
+            await Promise.all([...files.abort].map((image) => deleteImages(image)));
+        }
+        throw error;
+    }
+    await Promise.all([...files.commit].map((image) => deleteImages(image)));
+}
 
 // Resolves the image/photo pair to persist: uploads and classifies a freshly-dropped data URL
 // (deleting the file(s) it replaces), deletes the file(s) when the image was removed, or keeps
@@ -7,16 +32,26 @@ import { classifyImage, deleteImages, saveImage, type ClassifiedImage } from '~/
 export async function resolveImage(
     image: string,
     previousImage?: string,
-    previousPhoto?: string
+    previousPhoto?: string,
+    defer?: DeferImageDeletion
 ): Promise<Partial<ClassifiedImage>> {
+    async function removePrevious() {
+        if (defer) {
+            defer('commit', previousImage, previousPhoto);
+        } else {
+            await deleteImages(previousImage, previousPhoto);
+        }
+    }
     if (image.startsWith('data:')) {
         const saved = await saveImage(image);
+        defer?.('abort', saved);
         const classified = await classifyImage(saved);
-        await deleteImages(previousImage, previousPhoto);
+        defer?.('abort', classified.image, classified.photo);
+        await removePrevious();
         return classified;
     }
     if (image !== previousImage) {
-        await deleteImages(previousImage, previousPhoto);
+        await removePrevious();
         return {};
     }
     return { image: previousImage, ...(previousPhoto ? { photo: previousPhoto } : {}) };

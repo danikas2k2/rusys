@@ -1,5 +1,6 @@
 'use server';
 
+import type { CatalogConflictResult } from '~/common/catalog';
 import {
     addProductSchema,
     applyReviewSchema,
@@ -36,6 +37,8 @@ import {
 } from '~/schema';
 import { requireSession } from '~/server/auth/session';
 import { getProductHistoryData } from '~/server/data/actionHistory';
+import { reportCatalogConflict } from '~/server/data/catalogConflict';
+import { requireActiveGroupForWrite } from '~/server/data/catalogReferences';
 import { moveProductOccurrences } from '~/server/data/common';
 import { getGroups } from '~/server/data/groups';
 import {
@@ -56,13 +59,13 @@ import {
     transferAmounts,
     undoProduct,
 } from '~/server/data/products';
+import { withDeferredImageDeletion } from '~/server/data/resolveImage';
 import { withStagedImage, type ImageActionResult } from '~/server/data/stagedImages';
 import { assertSuccess } from '~/server/data/utils';
 import { getVariants } from '~/server/data/variants';
 import { withinTransaction } from '~/server/db';
 
-async function requireStockAuthor(): Promise<string> {
-    const { email } = await requireSession();
+function requireStockAuthor(email: string | undefined): string {
     if (!email?.trim()) {
         throw new Error(SchemaError.Unauthorized);
     }
@@ -73,16 +76,24 @@ export async function getProductsAction() {
     await requireSession();
     return withinTransaction(async (session) => {
         const data = await getProductsWithYears(session);
-        const groups = await getGroups(session);
-        const variants = await getVariants(session);
+        const groups = await getGroups(session, true);
+        const variants = await getVariants(session, true);
         return { ...data, groups, variants };
     });
 }
 
-export async function addProductAction(request: AddProduct): Promise<void> {
+export async function addProductAction(request: AddProduct): Promise<string | void> {
     await requireSession();
     const parsed = addProductSchema.parse(request);
-    return withinTransaction((session) => addProduct(parsed, session)).then(assertSuccess);
+    let createdId: string | undefined;
+    await withinTransaction((session) =>
+        parsed.groupId
+            ? addProduct(parsed, session, (id) => {
+                  createdId = id;
+              })
+            : addProduct(parsed, session)
+    ).then(assertSuccess);
+    return createdId;
 }
 
 export async function deleteProductAction(request: DeleteProduct): Promise<void> {
@@ -140,7 +151,9 @@ export async function setProductImageAction(request: SetProductImage): Promise<I
         if (resolved.image === undefined) {
             return;
         }
-        await withinTransaction((session) => setImage(resolved, session)).then(assertSuccess);
+        await withDeferredImageDeletion(async (defer) => {
+            await withinTransaction((session) => setImage(resolved, session, defer)).then(assertSuccess);
+        });
     });
 }
 
@@ -151,20 +164,38 @@ export async function setVariantImageAction(request: SetVariantImage): Promise<I
         if (resolved.image === undefined) {
             return;
         }
-        await withinTransaction((session) => setVariantImage(resolved, session)).then(assertSuccess);
+        await withDeferredImageDeletion(async (defer) => {
+            await withinTransaction((session) => setVariantImage(resolved, session, defer)).then(assertSuccess);
+        });
     });
 }
 
-export async function setAmountsAction(request: SetAmounts): Promise<void> {
-    const user = await requireStockAuthor();
+export async function setAmountsAction(request: SetAmounts, strict?: boolean): Promise<void | CatalogConflictResult> {
+    const profile = await requireSession();
+    const user = requireStockAuthor(profile.email);
     const parsed = setAmountsSchema.parse(request);
-    return withinTransaction((session) => setAmounts(parsed, user, session)).then(assertSuccess);
+    const apply = () =>
+        withinTransaction((session) =>
+            strict === true ? setAmounts(parsed, user, session, false, true) : setAmounts(parsed, user, session)
+        ).then(assertSuccess);
+    return reportCatalogConflict(strict === true, apply);
 }
 
-export async function setAmountsBatchAction(requests: SetAmounts[]): Promise<void> {
-    const user = await requireStockAuthor();
+export async function setAmountsBatchAction(
+    requests: SetAmounts[],
+    strict?: boolean
+): Promise<void | CatalogConflictResult> {
+    const profile = await requireSession();
+    const user = requireStockAuthor(profile.email);
     const parsed = setAmountsSchema.array().min(1).parse(requests);
-    if (parsed.some((request) => request.group !== parsed[0].group || request.name !== parsed[0].name)) {
+    const first = parsed[0];
+    if (
+        parsed.some((request) =>
+            request.productId || first.productId
+                ? request.productId !== first.productId
+                : request.group !== first.group || request.name !== first.name
+        )
+    ) {
         throw new Error('Invalid product batch');
     }
     if (
@@ -173,22 +204,39 @@ export async function setAmountsBatchAction(requests: SetAmounts[]): Promise<voi
     ) {
         throw new Error('Invalid product years');
     }
-    await withinTransaction(async (session) => {
-        for (const [index, request] of parsed.entries()) {
-            await assertSuccess(await setAmounts(request, user, session, index > 0));
-        }
-        return true;
-    });
+    const apply = () =>
+        withinTransaction(async (session) => {
+            for (const [index, request] of parsed.entries()) {
+                const changed =
+                    strict === true
+                        ? await setAmounts(request, user, session, index > 0, true)
+                        : await setAmounts(request, user, session, index > 0);
+                await assertSuccess(changed);
+            }
+            return true;
+        }).then(assertSuccess);
+    return reportCatalogConflict(strict === true, apply);
 }
 
-export async function transferAmountsAction(request: TransferAmounts): Promise<void> {
-    const user = await requireStockAuthor();
+export async function transferAmountsAction(request: TransferAmounts): Promise<void | CatalogConflictResult> {
+    const profile = await requireSession();
+    const user = requireStockAuthor(profile.email);
     const parsed = transferAmountsSchema.parse(request);
-    return withinTransaction((session) => transferAmounts(parsed, user, session)).then(assertSuccess);
+    return reportCatalogConflict(true, () =>
+        withinTransaction(async (session) => {
+            if (!parsed.productId && !parsed.targetProductId) {
+                for (const group of [...new Set([parsed.group, parsed.targetGroup])].sort()) {
+                    await requireActiveGroupForWrite(group, session);
+                }
+            }
+            return transferAmounts(parsed, user, session);
+        }).then(assertSuccess)
+    );
 }
 
 export async function moveConsumedToRecycledAction(request: MoveConsumedToRecycled): Promise<void> {
-    const user = await requireStockAuthor();
+    const profile = await requireSession();
+    const user = requireStockAuthor(profile.email);
     const parsed = moveConsumedToRecycledSchema.parse(request);
     return withinTransaction((session) => moveConsumedToRecycled(parsed, user, session)).then(assertSuccess);
 }

@@ -150,6 +150,12 @@ describe('images', () => {
     });
 
     describe('resolveImagePath', () => {
+        it('resolves equivalent legacy image URLs to the same file', () => {
+            const canonical = path.join(IMAGES_DIR, 'ab/cd/uuid.png');
+
+            expect(resolveImagePath('/images/ab//cd/%75uid.png?w=64#preview')).toBe(canonical);
+        });
+
         it('resolves an /images/ url to its on-disk path', () => {
             expect(resolveImagePath('/images/ab/cd/uuid.png')).toBe(path.join(IMAGES_DIR, 'ab/cd/uuid.png'));
         });

@@ -1,7 +1,7 @@
 import { expect, test } from '@tests/fixtures/test';
 import { openProduct, productTile } from '@tests/helpers/ui';
 
-import type { Product } from '~/schema';
+import type { StoredProduct } from '~/server/data/productStorage';
 
 test.describe('products', { tag: '@critical' }, () => {
     test('renames, moves and removes a product with confirmation', async ({ page, db }) => {
@@ -25,11 +25,17 @@ test.describe('products', { tag: '@critical' }, () => {
         await vegetables.click();
         await expect(category).toHaveValue('Daržovės');
         await edit.getByRole('button', { name: 'Perkelti' }).click();
+        const destination = await db.collection('groups').findOne({ group: 'Daržovės' });
         await expect
-            .poll(async () => (await db.collection<Product>('products').findOne({ name: 'Aviečių džemas' }))?.group)
-            .toBe('Daržovės');
+            .poll(
+                async () =>
+                    (await db.collection<StoredProduct>('products').findOne({ name: 'Aviečių džemas' }))?.groupId
+            )
+            .toBe(destination!._id.toString());
         await page.reload();
-        expect((await db.collection<Product>('products').findOne({ name: 'Aviečių džemas' }))?.group).toBe('Daržovės');
+        expect((await db.collection<StoredProduct>('products').findOne({ name: 'Aviečių džemas' }))?.groupId).toBe(
+            destination!._id.toString()
+        );
         await page.getByRole('tab', { name: 'Daržovės' }).click();
         await expect(page.getByRole('tab', { name: 'Daržovės' })).toHaveAttribute('aria-selected', 'true');
         await expect(productTile(page, 'Aviečių džemas')).toBeVisible();
@@ -47,7 +53,7 @@ test.describe('products', { tag: '@critical' }, () => {
         await confirm.getByRole('button', { name: 'Šalinti' }).click();
         await expect(productTile(page, 'Aviečių džemas')).toHaveCount(0);
         expect(
-            (await db.collection<Product>('products').findOne({ name: 'Aviečių džemas' }))?.archivedAt
+            (await db.collection<StoredProduct>('products').findOne({ name: 'Aviečių džemas' }))?.archivedAt
         ).toBeDefined();
     });
 
@@ -65,9 +71,10 @@ test.describe('products', { tag: '@critical' }, () => {
         await expect(parent).toHaveValue('Avietės');
         await add.getByRole('button', { name: 'Pridėti' }).click();
         await expect(page.getByRole('dialog', { name: /Aviečių uogienė be cukraus Uogienės/ })).toBeVisible();
-        expect((await db.collection<Product>('products').findOne({ name: 'Aviečių uogienė be cukraus' }))?.parent).toBe(
-            'Avietės'
-        );
+        const parentProduct = await db.collection<StoredProduct>('products').findOne({ name: 'Avietės' });
+        expect(
+            (await db.collection<StoredProduct>('products').findOne({ name: 'Aviečių uogienė be cukraus' }))?.parentId
+        ).toBe(parentProduct!._id.toString());
         await page
             .getByRole('dialog', { name: /Aviečių uogienė be cukraus Uogienės/ })
             .getByRole('button', { name: 'Uždaryti' })

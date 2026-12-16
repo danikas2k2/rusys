@@ -2,15 +2,15 @@ import { currentYear } from '@tests/fixtures/data';
 import { expect, test } from '@tests/fixtures/test';
 import { openProduct } from '@tests/helpers/ui';
 
-import type { Product } from '~/schema';
+import { productCatalogFixture } from '~/server/data/tests/productCatalog';
 
 test.use({ scenario: 'annual' });
 
 test.describe('annual products', { tag: '@critical' }, () => {
     test('offers consumption periods without stock and shows their totals and history', async ({ page, db }) => {
         const consumptionYear = currentYear - 1;
-        await db.collection<Product>('products').updateOne(
-            { name: 'Avietės' },
+        await productCatalogFixture(db).updateOne(
+            { group: 'Uogienės', name: 'Avietės' },
             {
                 $set: {
                     years: [{ year: currentYear, amounts: [{ variant: 'Stiklainis', amount: 3 }] }],

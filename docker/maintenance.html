@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RUSYS catalog · @TITLE@</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, sans-serif;
+      }
+
+      body {
+        display: grid;
+        min-height: 100dvh;
+        margin: 0;
+        place-items: center;
+      }
+
+      main {
+        display: grid;
+        justify-items: center;
+        gap: 1rem;
+        padding: 1rem;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 1.5rem;
+      }
+
+      .indicator {
+        display: grid;
+        box-sizing: border-box;
+        inline-size: 2rem;
+        block-size: 2rem;
+        place-items: center;
+        border: 0.18rem solid currentColor;
+        border-radius: 50%;
+      }
+
+      .updating {
+        border-inline-end-color: transparent;
+        animation: spin 850ms linear infinite;
+      }
+
+      .failed::before {
+        content: "!";
+        font-weight: bold;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(1turn);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .updating {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="indicator @STATE@" aria-hidden="true"></div>
+      <h1>@TITLE@</h1>
+    </main>
+    <script>
+      async function checkUpdate() {
+        try {
+          const response = await fetch("/__rusys-maintenance", { cache: "no-store" });
+          const state = response.ok ? await response.text() : "";
+          if (["ready", "updating", "failed"].includes(state) && state !== "@STATE@") {
+            location.replace(location.href);
+            return;
+          }
+        } catch {
+          // Retry when connectivity returns.
+        }
+        setTimeout(checkUpdate, 5000);
+      }
+      setTimeout(checkUpdate, 5000);
+    </script>
+  </body>
+</html>

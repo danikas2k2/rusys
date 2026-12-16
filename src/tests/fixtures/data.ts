@@ -1,6 +1,8 @@
 import type { Db } from 'mongodb';
 
 import type { Group, Product, Variant } from '~/schema';
+import { convertLegacyCatalog, migrateCatalog } from '~/server/catalogMigration';
+import { createMissingIndexes } from '~/server/db';
 
 export type Scenario =
     | 'empty'
@@ -119,6 +121,8 @@ export async function seedScenario(db: Db, scenario: Scenario, imagesDir: string
     const { copyFile } = await import('node:fs/promises');
     const path = await import('node:path');
     await db.dropDatabase();
+    await migrateCatalog(db);
+    await createMissingIndexes(db);
     if (scenario === 'empty') {
         return;
     }
@@ -135,9 +139,10 @@ export async function seedScenario(db: Db, scenario: Scenario, imagesDir: string
         );
     }
 
-    await Promise.all([
-        db.collection<Group>('groups').insertMany(groups),
-        db.collection<Variant>('variants').insertMany(variants),
-        db.collection<Product>('products').insertMany(products),
-    ]);
+    const catalog = convertLegacyCatalog({ groups, variants, products });
+    for (const [collection, rows] of Object.entries(catalog)) {
+        if (rows.length) {
+            await db.collection(collection).insertMany(rows);
+        }
+    }
 }

@@ -91,6 +91,19 @@ describe('handlePutGroup', () => {
         });
     });
 
+    it('passes the supplied ID through and reports a stale category as a conflict', async () => {
+        const id = '000000000000000000000001';
+        vi.mocked(updateGroupAction).mockResolvedValueOnce({ conflict: true });
+
+        const response = await put({ id, review: true });
+
+        expect(updateGroupAction).toHaveBeenCalledWith(expect.objectContaining({ id, review: true }));
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toStrictEqual({
+            error: { code: 'OPERATION_REJECTED', message: SchemaError.ConcurrentEdit },
+        });
+    });
+
     it.each([
         [SchemaError.InvalidRequest, 400, 'VALIDATION_ERROR', SchemaError.InvalidRequest],
         [SchemaError.CategoryAlreadyExists, 400, 'VALIDATION_ERROR', SchemaError.CategoryAlreadyExists],

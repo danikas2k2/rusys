@@ -13,10 +13,11 @@ import { CategoryRailLayout } from '~/features/filters/CategoryRailLayout';
 import { useSortedGroups } from '~/features/groups/hooks/useSortedGroups';
 import { useApplyReview } from '~/features/products/hooks/useApplyReview';
 import { useGroupsWithReviewProducts } from '~/features/review/hooks/useGroupsWithReviewProducts';
+import { reviewProductKey } from '~/features/review/reviewIdentity';
 import { ReviewTable } from '~/features/review/ReviewTable';
 import { useLabels } from '~/lib/hooks/useLabels';
 import { trackFaroEvent } from '~/lib/observability/faro';
-import { getId } from '~/lib/utils/id';
+import type { ApplyReview } from '~/schema';
 import { useProducts } from '~/store/products';
 
 import './ReviewBox.css';
@@ -38,75 +39,85 @@ export function ReviewBox({ opened = false, onClose, onAfterClose }: ReviewBoxPr
     const [selectedGroup, setSelectedGroup] = useState('');
     // A group only enters the changeset once the user has interacted with it; until then,
     // its products are left alone regardless of their (visually unchecked) checkbox state.
-    const [touchedGroups, setTouchedGroups] = useState<ReadonlySet<string>>(new Set());
+    const [touchedGroups, setTouchedGroups] = useState<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
     const [checkedKeys, setCheckedKeys] = useState<ReadonlySet<string>>(new Set());
+    const selectedGroupLabel = reviewGroups.find(({ id, group }) => (id ?? group) === selectedGroup)?.group ?? '';
+    const selectGroup = (label: string) =>
+        setSelectedGroup(reviewGroups.find(({ group }) => group === label)?.id ?? label);
 
     useEffect(() => {
         if (opened) {
             // eslint-disable-next-line react-hooks/set-state-in-effect -- reset draft state when dialog opens
-            setTouchedGroups(new Set());
+            setTouchedGroups(new Map());
             setCheckedKeys(new Set());
             setSelectedGroup('');
         }
     }, [opened]);
 
-    const handleToggle = useCallback(
-        (key: string, checked: boolean) => {
-            trackFaroEvent('checkbox_changed', { control: 'review_item', state: checked ? 'checked' : 'unchecked' });
-            setTouchedGroups((prev) => (prev.has(selectedGroup) ? prev : new Set(prev).add(selectedGroup)));
-            setCheckedKeys((prev) => {
-                const next = new Set(prev);
-                if (checked) {
-                    next.add(key);
-                } else {
-                    next.delete(key);
-                }
-                return next;
-            });
-        },
-        [selectedGroup]
-    );
+    const handleToggle = (key: string, checked: boolean) => {
+        trackFaroEvent('checkbox_changed', { control: 'review_item', state: checked ? 'checked' : 'unchecked' });
+        setTouchedGroups((prev) => {
+            const keys = prev.get(selectedGroup);
+            const initialKeys =
+                keys ??
+                products
+                    .filter(
+                        (product) => (product.groupId ?? product.group) === selectedGroup && !isEmpty(product.years)
+                    )
+                    .map(reviewProductKey);
+            return new Map(prev).set(selectedGroup, new Set(initialKeys).add(key));
+        });
+        setCheckedKeys((prev) => {
+            const next = new Set(prev);
+            if (checked) {
+                next.add(key);
+            } else {
+                next.delete(key);
+            }
+            return next;
+        });
+    };
 
     // Marks the current group as touched and sets all of its given keys to `checked` in one go
-    const handleSelectAllInGroup = useCallback(
-        (keys: readonly string[], checked: boolean) => {
-            trackFaroEvent('checkbox_changed', { control: 'review_all', state: checked ? 'checked' : 'unchecked' });
-            setTouchedGroups((prev) => new Set(prev).add(selectedGroup));
-            setCheckedKeys((prev) => {
-                const next = new Set(prev);
-                keys.forEach((key) => (checked ? next.add(key) : next.delete(key)));
-                return next;
-            });
-        },
-        [selectedGroup]
-    );
+    const handleSelectAllInGroup = (keys: readonly string[], checked: boolean) => {
+        trackFaroEvent('checkbox_changed', { control: 'review_all', state: checked ? 'checked' : 'unchecked' });
+        setTouchedGroups((prev) => new Map(prev).set(selectedGroup, new Set(keys)));
+        setCheckedKeys((prev) => {
+            const next = new Set(prev);
+            keys.forEach((key) => (checked ? next.add(key) : next.delete(key)));
+            return next;
+        });
+    };
 
     // Returns the current group to the untouched state, removing it from the changeset
-    const handleResetGroup = useCallback(
-        (keys: readonly string[]) => {
-            setTouchedGroups((prev) => {
-                const next = new Set(prev);
-                next.delete(selectedGroup);
-                return next;
-            });
-            setCheckedKeys((prev) => {
-                const next = new Set(prev);
-                keys.forEach((key) => next.delete(key));
-                return next;
-            });
-        },
-        [selectedGroup]
-    );
+    const handleResetGroup = (keys: readonly string[]) => {
+        setTouchedGroups((prev) => {
+            const next = new Map(prev);
+            next.delete(selectedGroup);
+            return next;
+        });
+        setCheckedKeys((prev) => {
+            const next = new Set(prev);
+            keys.forEach((key) => next.delete(key));
+            return next;
+        });
+    };
 
     const handleApply = useCallback(async () => {
         trackFaroEvent('form_submitted', { form: 'review' });
-        const reviewGroupNames = new Set(reviewGroups.map((g) => g.group));
+        const reviewGroupIds = new Set(reviewGroups.map((g) => g.id ?? g.group));
+        const touchedProducts = new Set([...touchedGroups.values()].flatMap((keys) => [...keys]));
         const updates = products
-            .filter((p) => touchedGroups.has(p.group) && reviewGroupNames.has(p.group) && !isEmpty(p.years))
-            .reduce<{ group: string; name: string; missing: boolean }[]>((acc, p) => {
-                const missing = !checkedKeys.has(getId(p.group, p.name));
+            .filter(
+                (p) =>
+                    touchedProducts.has(reviewProductKey(p)) &&
+                    reviewGroupIds.has(p.groupId ?? p.group) &&
+                    !isEmpty(p.years)
+            )
+            .reduce<ApplyReview['updates'][number][]>((acc, p) => {
+                const missing = !checkedKeys.has(reviewProductKey(p));
                 if (missing !== !!p.missing) {
-                    acc.push({ group: p.group, name: p.name, missing });
+                    acc.push(p.id ? { productId: p.id, missing } : { group: p.group, name: p.name, missing });
                 }
                 return acc;
             }, []);
@@ -150,15 +161,17 @@ export function ReviewBox({ opened = false, onClose, onAfterClose }: ReviewBoxPr
                     <div className="ReviewBox-scroll" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
                         <CategoryRailLayout
                             groups={reviewGroups}
-                            selected={selectedGroup}
-                            onSelect={setSelectedGroup}
+                            selected={selectedGroupLabel}
+                            onSelect={selectGroup}
                             groupsWithContent={groupsWithReviewProducts}
                             animateWithinScrollport
                             hideCategoryHeading
                         >
                             <ReviewTable
-                                group={selectedGroup}
+                                group={selectedGroupLabel}
+                                groupId={selectedGroup}
                                 touched={touchedGroups.has(selectedGroup)}
+                                touchedKeys={touchedGroups.get(selectedGroup)}
                                 checkedKeys={checkedKeys}
                                 onToggle={handleToggle}
                                 onSelectAll={handleSelectAllInGroup}

@@ -1,6 +1,7 @@
-import type { ClientSession } from 'mongodb';
+import { ObjectId, type ClientSession } from 'mongodb';
 
 import { SchemaError, type Group, type RenameGroup, type UpdateGroup } from '~/schema';
+import type { DeferImageDeletion } from '~/server/data/resolveImage';
 import { getImageFieldUpdate, handleDuplicate, hasEffect } from '~/server/data/utils';
 import { db } from '~/server/db';
 
@@ -9,25 +10,60 @@ const rejectDuplicateGroup = (cause: unknown): never =>
         throw new Error(SchemaError.CategoryAlreadyExists);
     });
 
-export const getGroups = async (session: ClientSession): Promise<readonly Group[]> =>
+export const getGroups = async (session: ClientSession, includeIds = false): Promise<readonly Group[]> =>
     (await db())
         .collection<Group>('groups')
-        .find({ archivedAt: { $exists: false } }, { projection: { _id: 0 }, sort: { order: 1, group: 1 }, session })
-        .toArray();
+        .find(
+            { archivedAt: { $exists: false } },
+            {
+                ...(includeIds ? {} : { projection: { _id: 0 } }),
+                sort: { order: 1, group: 1 },
+                session,
+            }
+        )
+        .toArray()
+        .then((groups) =>
+            includeIds ? groups.map(({ _id, ...group }) => ({ ...group, id: _id.toString() })) : groups
+        );
 
-export const getGroup = async (group: string, session: ClientSession): Promise<Readonly<Group> | null> =>
-    (await db())
+export async function getGroup(
+    group: string,
+    session: ClientSession,
+    id?: string,
+    includeId = false
+): Promise<Readonly<Group> | null> {
+    const found = await (
+        await db()
+    )
         .collection<Group>('groups')
-        .findOne({ group, archivedAt: { $exists: false } }, { projection: { _id: 0 }, session });
+        .findOne(
+            { ...(id ? { _id: new ObjectId(id) } : { group }), archivedAt: { $exists: false } },
+            { ...(includeId ? {} : { projection: { _id: 0 } }), session }
+        );
+    if (!found) {
+        return null;
+    }
+    const { _id, ...result } = found;
+    return includeId ? { ...result, id: _id.toString() } : result;
+}
 
-export async function updateGroup({ group, ...update }: UpdateGroup, session: ClientSession): Promise<boolean> {
+export async function updateGroup(
+    { group, id, ...update }: UpdateGroup,
+    session: ClientSession,
+    defer?: DeferImageDeletion
+): Promise<boolean> {
     if (!group) {
         return false;
     }
 
     const col = (await db()).collection<Group>('groups');
-    const current = await col.findOne({ group }, { session });
-    const fieldUpdate = await getImageFieldUpdate(current, update.image);
+    const current = await col.findOne(id ? { _id: new ObjectId(id), archivedAt: { $exists: false } } : { group }, {
+        session,
+    });
+    if (id && !current) {
+        return false;
+    }
+    const fieldUpdate = await getImageFieldUpdate(current, update.image, defer);
     const $set = {
         annual: update.annual ?? current?.annual ?? true,
         review: update.review ?? current?.review ?? false,
@@ -36,7 +72,7 @@ export async function updateGroup({ group, ...update }: UpdateGroup, session: Cl
     return current?.order != null
         ? col
               .updateOne(
-                  { group },
+                  { _id: current._id },
                   {
                       $set,
                       $unset: { archivedAt: 1, ...fieldUpdate?.$unset },
@@ -62,24 +98,30 @@ export async function updateGroup({ group, ...update }: UpdateGroup, session: Cl
 }
 
 export async function renameGroup(
-    { group, targetGroup, ...update }: RenameGroup,
-    session: ClientSession
+    { group, id, targetGroup, ...update }: RenameGroup,
+    session: ClientSession,
+    defer?: DeferImageDeletion
 ): Promise<boolean> {
     if (!group || !targetGroup || group === targetGroup) {
         return false;
     }
 
     const col = (await db()).collection<Group>('groups');
-    const current = await col.findOne({ group }, { session });
-    const fieldUpdate = await getImageFieldUpdate(current, update.image);
+    const current = await col.findOne(id ? { _id: new ObjectId(id), archivedAt: { $exists: false } } : { group }, {
+        session,
+    });
+    if (!current) {
+        return false;
+    }
+    const fieldUpdate = await getImageFieldUpdate(current, update.image, defer);
     return col
         .updateOne(
-            { group },
+            { _id: current._id },
             {
                 $set: {
                     group: targetGroup,
-                    annual: update.annual ?? current?.annual ?? true,
-                    review: update.review ?? current?.review ?? false,
+                    annual: update.annual ?? current.annual ?? true,
+                    review: update.review ?? current.review ?? false,
                     ...fieldUpdate?.$set,
                 },
                 ...(fieldUpdate && Object.keys(fieldUpdate.$unset).length ? { $unset: fieldUpdate.$unset } : {}),
@@ -90,17 +132,22 @@ export async function renameGroup(
         .catch(rejectDuplicateGroup);
 }
 
-export const deleteGroup = async (group: string, session: ClientSession): Promise<boolean> =>
+export const deleteGroup = async (group: string, session: ClientSession, id?: string): Promise<boolean> =>
     group
         ? (await db())
               .collection<Group>('groups')
-              .updateOne({ group, archivedAt: { $exists: false } }, { $set: { archivedAt: Date.now() } }, { session })
+              .updateOne(
+                  { ...(id ? { _id: new ObjectId(id) } : { group }), archivedAt: { $exists: false } },
+                  { $set: { archivedAt: Date.now() } },
+                  { session }
+              )
               .then(hasEffect)
         : false;
 
 export async function reorderGroups(
     update: Readonly<Record<string, number>>,
-    session: ClientSession
+    session: ClientSession,
+    byId = false
 ): Promise<boolean> {
     if (!update) {
         return false;
@@ -113,7 +160,10 @@ export async function reorderGroups(
         .collection('groups')
         .bulkWrite(
             entries.map(([group, order]) => ({
-                updateOne: { filter: { group }, update: { $set: { order } } },
+                updateOne: {
+                    filter: byId ? { _id: new ObjectId(group), archivedAt: { $exists: false } } : { group },
+                    update: { $set: { order } },
+                },
             })),
             { session }
         )

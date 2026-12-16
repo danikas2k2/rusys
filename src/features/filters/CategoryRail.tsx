@@ -71,18 +71,19 @@ export function CategoryRail({
     return (
         <Tabs
             ref={railRef}
-            value={selected}
+            value={groups.find(({ group }) => group === selected)?.id ?? selected}
             onChange={(value) => {
-                if (!value) {
+                const next = groups.find(({ id, group }) => (id ?? group) === value)?.group;
+                if (!next) {
                     return;
                 }
-                if (value !== selected) {
+                if (next !== selected) {
                     trackFaroEvent('filter_applied');
                 }
                 if (!animateWithinScrollport && supportsClippedViewTransitions()) {
-                    startTransition(() => onSelect(value));
+                    startTransition(() => onSelect(next));
                 } else {
-                    onSelect(value);
+                    onSelect(next);
                 }
             }}
             orientation="vertical"
@@ -91,10 +92,10 @@ export function CategoryRail({
             data-independent-scroll
         >
             <Tabs.List>
-                {groups.map(({ group, image }) => {
+                {groups.map(({ id, group, image }) => {
                     const isActive = group === selected;
                     return (
-                        <Tabs.Tab key={group} value={group} px={8} py={isActive ? 12 : 8}>
+                        <Tabs.Tab key={id ?? group} value={id ?? group} px={8} py={isActive ? 12 : 8}>
                             <MantineGroup gap="xs" wrap="nowrap" justify="flex-start">
                                 <Thumbnail
                                     src={image}

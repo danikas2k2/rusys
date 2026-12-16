@@ -25,8 +25,8 @@ describe('server-loaded product page', () => {
         const session = vi.mocked(getProductsWithYears).mock.calls[0]?.[0];
 
         expect(session).toBeDefined();
-        expect(getGroups).toHaveBeenCalledWith(session);
-        expect(getVariants).toHaveBeenCalledWith(session);
+        expect(getGroups).toHaveBeenCalledWith(session, true);
+        expect(getVariants).toHaveBeenCalledWith(session, true);
 
         expect(result).toMatchObject({
             resource: 'products',

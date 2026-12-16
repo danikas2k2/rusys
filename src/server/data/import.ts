@@ -6,7 +6,10 @@ import JSZip from 'jszip';
 
 import { MAX_IMPORT_FILE_SIZE } from '~/common/utils/files';
 import type { SerializedArchiveData } from '~/schema';
+import { convertLegacyCatalog } from '~/server/catalogMigration';
 import { DATA_ENTRY, IMAGES_ENTRY_PREFIX } from '~/server/data/archive';
+import { rewriteImageReferences } from '~/server/data/catalogImageReferences';
+import { imageExtension, imageUrlSuffix, resolveImagePath } from '~/server/data/imagePaths';
 import { IMAGES_DIR, IMAGES_URL_PATH, shardedPath } from '~/server/data/images';
 import { db } from '~/server/db';
 
@@ -22,6 +25,8 @@ export interface ImportArchive {
     data: unknown;
     images: ImportArchiveImage[];
 }
+
+export class ImportImageSizeLimitError extends Error {}
 
 export async function readImportArchive(
     buffer: Buffer,
@@ -67,54 +72,51 @@ export async function readImportArchive(
     return { data, images };
 }
 
-/** Assigns archive images new paths so concurrent edits to the old catalog cannot remove them. */
-export function prepareImportImages(
+/** Gives every local image slot its own file, even when an older archive shared a URL. */
+export async function prepareImportImages(
     data: SerializedArchiveData,
-    images: readonly ImportArchiveImage[]
-): { data: SerializedArchiveData; images: ImportArchiveImage[] } {
-    const archived = new Map(
-        images.map(({ relativePath, content }) => [`${IMAGES_URL_PATH}/${relativePath}`, { relativePath, content }])
-    );
-    const urls = new Map<string, string>();
+    images: readonly ImportArchiveImage[],
+    maxRestoredBytes = MAX_IMPORT_FILE_SIZE
+): Promise<{ data: SerializedArchiveData; images: ImportArchiveImage[] }> {
+    const archived = new Map(images.map(({ relativePath, content }) => [relativePath, content]));
     const restoredImages: ImportArchiveImage[] = [];
+    let remainingBytes = maxRestoredBytes;
 
-    function fromArchive(url: string): string {
-        const previous = urls.get(url);
-        if (previous) {
-            return previous;
-        }
-        const image = archived.get(url);
-        if (!image) {
+    async function restore(url: string): Promise<string> {
+        const source = resolveImagePath(url, IMAGES_DIR);
+        if (!source) {
             return url;
         }
         const uid = randomUUID().replaceAll('-', '');
-        const newPath = shardedPath(uid, path.extname(image.relativePath).slice(1));
-        const newUrl = `${IMAGES_URL_PATH}/${newPath}`;
-        urls.set(url, newUrl);
-        restoredImages.push({ relativePath: newPath, content: image.content });
-        return newUrl;
+        const relativePath = shardedPath(uid, imageExtension(source));
+        const content =
+            archived.get(path.relative(IMAGES_DIR, source)) ??
+            (await fs.readFile(source).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== 'ENOENT' && error.code !== 'EISDIR') {
+                    throw error;
+                }
+                return undefined;
+            }));
+        if (content) {
+            remainingBytes -= content.length;
+            if (remainingBytes < 0) {
+                throw new ImportImageSizeLimitError('Restored images exceed the import size limit');
+            }
+            restoredImages.push({ relativePath, content });
+        }
+        return `${IMAGES_URL_PATH}/${relativePath}${imageUrlSuffix(url)}`;
     }
 
-    const rewrite = <T extends { image?: string; photo?: string }>(record: T): T => ({
-        ...record,
-        ...(record.image ? { image: fromArchive(record.image) } : {}),
-        ...(record.photo ? { photo: fromArchive(record.photo) } : {}),
-    });
-    const rewriteMap = (entries: Record<string, string>): Record<string, string> =>
-        Object.fromEntries(Object.entries(entries).map(([key, url]) => [key, fromArchive(url)]));
+    const groups: SerializedArchiveData['groups'][number][] = [];
+    const products: SerializedArchiveData['products'][number][] = [];
+    for (const group of data.groups) {
+        groups.push(await rewriteImageReferences(group, restore));
+    }
+    for (const product of data.products) {
+        products.push(await rewriteImageReferences(product, restore));
+    }
 
-    return {
-        data: {
-            ...data,
-            groups: data.groups.map(rewrite),
-            products: data.products.map((product) => ({
-                ...rewrite(product),
-                ...(product.variantImages ? { variantImages: rewriteMap(product.variantImages) } : {}),
-                ...(product.variantPhotos ? { variantPhotos: rewriteMap(product.variantPhotos) } : {}),
-            })),
-        },
-        images: restoredImages,
-    };
+    return { data: { ...data, groups, products }, images: restoredImages };
 }
 
 async function hasMatchingImage(filePath: string, content: Buffer): Promise<boolean> {
@@ -178,6 +180,7 @@ export async function importEverything(
     restoreImages: () => Promise<void>
 ): Promise<void> {
     const database = await db();
+    const converted = convertLegacyCatalog({ products, variants, groups });
     await database.client.withSession((session) =>
         session.withTransaction(
             async () => {
@@ -186,9 +189,9 @@ export async function importEverything(
                     .collection<{ _id: string; revision: number }>('catalog_imports')
                     .updateOne({ _id: 'catalog' }, { $inc: { revision: 1 } }, { session, upsert: true });
                 const catalog = [
-                    { name: 'products', documents: products },
-                    { name: 'variants', documents: variants },
-                    { name: 'groups', documents: groups },
+                    { name: 'products', documents: converted.products },
+                    { name: 'variants', documents: converted.variants },
+                    { name: 'groups', documents: converted.groups },
                 ];
                 for (const { name, documents } of catalog) {
                     const collection = database.collection(name);

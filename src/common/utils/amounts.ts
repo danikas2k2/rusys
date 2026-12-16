@@ -160,13 +160,16 @@ export function formatWeight(totalG: number): FormattedQuantity {
 
 export function addVariantAmount(
     acc: readonly VariantAmount[],
-    { variant, amount, suspicious, home, expiresAt }: VariantAmount
+    { variant, variantId, amount, suspicious, home, expiresAt }: VariantAmount
 ): readonly VariantAmount[] {
     // expiresAt is kept in the combine key (exact match, not !!-coerced like the boolean flags) so
     // differently-dated batches of the same variant never merge into one total.
     const i = acc.findIndex(
         (a) =>
-            a.variant === variant && !!a.suspicious === !!suspicious && !!a.home === !!home && a.expiresAt === expiresAt
+            (variantId && a.variantId ? a.variantId === variantId : a.variant === variant) &&
+            !!a.suspicious === !!suspicious &&
+            !!a.home === !!home &&
+            a.expiresAt === expiresAt
     );
     return i >= 0
         ? [...acc.slice(0, i), { ...acc[i], amount: acc[i].amount + amount }, ...acc.slice(i + 1)]
@@ -174,6 +177,7 @@ export function addVariantAmount(
               ...acc,
               {
                   variant,
+                  ...(variantId ? { variantId } : {}),
                   amount,
                   ...(suspicious ? { suspicious } : {}),
                   ...(home ? { home } : {}),

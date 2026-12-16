@@ -13,12 +13,12 @@ export async function getInitialAppData(pathname: string): Promise<{
 }> {
     return withinTransaction(async (session) => {
         if (pathname === Links.CATEGORIES) {
-            const groups = await getGroups(session);
+            const groups = await getGroups(session, true);
             return { data: { groups }, resource: 'groups', initialGroup: groups[0]?.group };
         }
         if (pathname === Links.VARIANTS) {
-            const groups = await getGroups(session);
-            const variants = await getVariants(session);
+            const groups = await getGroups(session, true);
+            const variants = await getVariants(session, true);
             return {
                 data: { groups, variants },
                 resource: 'variants',
@@ -26,8 +26,8 @@ export async function getInitialAppData(pathname: string): Promise<{
             };
         }
         const productsWithYears = await getProductsWithYears(session);
-        const groups = await getGroups(session);
-        const variants = await getVariants(session);
+        const groups = await getGroups(session, true);
+        const variants = await getVariants(session, true);
         return {
             data: { ...productsWithYears, groups, variants },
             resource: 'products',

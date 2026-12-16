@@ -39,6 +39,24 @@ describe('setCatalogData', () => {
         ]);
     });
 
+    it('preserves history for the same ID when the original product name is reused', () => {
+        const client = new QueryClient();
+        const id = '000000000000000000000001';
+        const original = { id, group: 'A', name: 'Rice' };
+        const history = { 26: { updates: [], undates: [] } };
+        const replacement = { ...original, id: '000000000000000000000002' };
+        const renamed = { ...original, name: 'Renamed' };
+        setCatalogData(client, {
+            products: [{ ...original, history }],
+            summary: [{ ...original, history }],
+        });
+
+        setCatalogData(client, { products: [replacement, renamed], summary: [replacement, renamed] });
+
+        expect(client.getQueryData(CATALOG_KEYS.products)).toStrictEqual([replacement, { ...renamed, history }]);
+        expect(client.getQueryData(CATALOG_KEYS.summary)).toStrictEqual([replacement, { ...renamed, history }]);
+    });
+
     it('does not erase collections omitted by a route payload', () => {
         const client = new QueryClient();
         const groups = [{ group: 'A', order: 0 }];

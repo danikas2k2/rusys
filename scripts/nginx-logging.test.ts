@@ -1,9 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+
+import { renderMaintenance } from './deploy';
 
 const nginx = readFileSync('docker/nginx.conf.template', 'utf8');
 const alloy = readFileSync('docker/monitoring/config.alloy', 'utf8');
@@ -75,6 +77,56 @@ describe('nGINX privacy boundary', () => {
 });
 
 // Run explicitly with RUN_DOCKER_TESTS=1 pnpm exec vitest run scripts/nginx-logging.test.ts.
+describe.skipIf(process.env.RUN_DOCKER_TESTS !== '1')('real catalog maintenance gateway', () => {
+    it.each([
+        ['updating', 'Updating'],
+        ['failed', 'Update failed'],
+    ] as const)(
+        'rejects catalog access while displaying %s',
+        async (state, title) => {
+            const directory = mkdtempSync(path.join(tmpdir(), 'rusys-nginx-maintenance-'));
+            const name = `rusys-nginx-maintenance-${process.pid}-${state}`;
+            const { config, page, file } = renderMaintenance('blue', state);
+            const docker = (...args: string[]) =>
+                execFileSync('docker', args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+
+            try {
+                chmodSync(directory, 0o755);
+                writeFileSync(path.join(directory, 'default.conf'), config);
+                writeFileSync(path.join(directory, file), page);
+                const mount = `${directory}:/etc/nginx/conf.d:ro`;
+                docker('run', '--rm', '-v', mount, 'nginx:stable-alpine', 'nginx', '-t');
+                docker('run', '-d', '--name', name, '-v', mount, '-p', '127.0.0.1::80', 'nginx:stable-alpine');
+                const port = docker(
+                    'inspect',
+                    '--format',
+                    '{{(index (index .NetworkSettings.Ports "80/tcp") 0).HostPort}}',
+                    name
+                ).trim();
+                const root = `http://127.0.0.1:${port}`;
+                const response = await fetch(`${root}/categories`);
+                const mutation = await fetch(`${root}/api/v1/groups/example`, { method: 'PUT', body: 'payload' });
+                const status = await fetch(`${root}/__rusys-maintenance`);
+
+                expect(response.status).toBe(503);
+                expect(response.headers.get('Cache-Control')).toBe('no-store');
+                expect(response.headers.get('X-RUSYS-Update-State')).toBe(state);
+                await expect(response.text()).resolves.toContain(`<h1>${title}</h1>`);
+                expect(mutation.status).toBe(503);
+                expect(status.status).toBe(200);
+                await expect(status.text()).resolves.toBe(state);
+            } finally {
+                try {
+                    spawnSync('docker', ['rm', '-f', name], { stdio: 'ignore' });
+                } finally {
+                    rmSync(directory, { recursive: true, force: true });
+                }
+            }
+        },
+        30_000
+    );
+});
+
 describe.skipIf(process.env.RUN_DOCKER_TESTS !== '1')('real NGINX access logs', () => {
     it('validates before startup and emits one private JSON line per request', async () => {
         const directory = mkdtempSync(path.join(tmpdir(), 'rusys-nginx-logging-'));
@@ -130,6 +182,11 @@ describe.skipIf(process.env.RUN_DOCKER_TESTS !== '1')('real NGINX access logs', 
 
                 expect(response.status).toBe(404);
             }
+            const maintenance = await fetch(`http://127.0.0.1:${port}/__rusys-maintenance`);
+
+            expect(maintenance.status).toBe(200);
+            expect(maintenance.headers.get('Cache-Control')).toBe('no-store');
+            await expect(maintenance.text()).resolves.toBe('ready');
         } finally {
             try {
                 docker('rm', '-f', name);

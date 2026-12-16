@@ -1,11 +1,12 @@
 import { skipToken, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 
+import { matchesProduct, productKeyParts } from '~/common/catalog';
 import type { Product, ProductIdentity, Summary } from '~/schema';
 import { CATALOG_KEYS } from '~/store/catalog';
 
 const revisions = new WeakMap<QueryClient, Map<string, number>>();
-const identityKey = ({ group, name }: ProductIdentity) => JSON.stringify([group, name]);
-const revisionKey = ({ group, name }: ProductIdentity) => ['history-revision', group, name] as const;
+const identityKey = (identity: ProductIdentity) => JSON.stringify(productKeyParts(identity));
+const revisionKey = (identity: ProductIdentity) => ['history-revision', ...productKeyParts(identity)] as const;
 
 export function getHistoryRevision(client: QueryClient, identity: ProductIdentity): number {
     return revisions.get(client)?.get(identityKey(identity)) ?? 0;
@@ -23,6 +24,19 @@ export function useHistoryRevision(identity: ProductIdentity): number {
     );
 }
 
+function clearHistories(client: QueryClient, matches: (item: Pick<Product, 'id' | 'group' | 'name'>) => boolean): void {
+    const clear = <T extends Product | Summary>(items: readonly T[] | undefined): readonly T[] | undefined =>
+        items?.map((item) => {
+            if (!item.history || !matches(item)) {
+                return item;
+            }
+            const { history: _history, ...remaining } = item;
+            return remaining as T;
+        });
+    client.setQueryData<readonly Product[]>(CATALOG_KEYS.products, clear);
+    client.setQueryData<readonly Summary[]>(CATALOG_KEYS.summary, clear);
+}
+
 // A stock cohort can be consumed in several different periods, so invalidate every cached
 // year in both views for this product, rather than guessing a matching consumption year.
 export function invalidateProductHistories(client: QueryClient, identity: ProductIdentity): void {
@@ -31,15 +45,6 @@ export function invalidateProductHistories(client: QueryClient, identity: Produc
     values.set(identityKey(identity), revision);
     revisions.set(client, values);
 
-    const clear = <T extends Product | Summary>(items: readonly T[] | undefined): readonly T[] | undefined =>
-        items?.map((item) => {
-            if (item.group !== identity.group || item.name !== identity.name) {
-                return item;
-            }
-            const { history: _history, ...remaining } = item;
-            return remaining as T;
-        });
-    client.setQueryData<readonly Product[]>(CATALOG_KEYS.products, clear);
-    client.setQueryData<readonly Summary[]>(CATALOG_KEYS.summary, clear);
+    clearHistories(client, (item) => matchesProduct(item, identity));
     client.setQueryData(revisionKey(identity), revision);
 }

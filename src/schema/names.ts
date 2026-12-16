@@ -2,6 +2,8 @@ import z from 'zod';
 
 import { SchemaError } from '~/schema/errors';
 
+export const catalogIdSchema = z.string(SchemaError.InvalidRequest).regex(/^[0-9a-f]{24}$/, SchemaError.InvalidRequest);
+
 /** Trims a group name, requires a nonempty result, and forbids the `:` identity separator. */
 export const validGroupName = z
     .string(SchemaError.CategoryInvalid)

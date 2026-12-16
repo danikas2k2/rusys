@@ -23,6 +23,22 @@ describe('<CategoryRailLayout>', () => {
 
     afterEach(() => vi.clearAllMocks());
 
+    it('chooses an existing category after the active category is removed', () => {
+        const onSelect = vi.fn();
+        render(
+            <MockTheme>
+                <CategoryRailLayout
+                    groups={groups}
+                    selected="Deleted"
+                    onSelect={onSelect}
+                    groupsWithContent={new Set(['Uogienės'])}
+                />
+            </MockTheme>
+        );
+
+        expect(onSelect).toHaveBeenCalledWith('Uogienės');
+    });
+
     it('renders the category rail', () => {
         render(
             <MockTheme>

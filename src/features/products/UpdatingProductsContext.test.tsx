@@ -26,6 +26,16 @@ describe('getKey', () => {
         expect(getKey(second)).toBe('Daržovės:Morkos:2025');
         expect(getKey(first)).not.toBe(getKey(second));
     });
+
+    it('keeps the same updating key after a move or rename and distinguishes a replacement', () => {
+        const original = { group: 'Fruit', name: 'Berry', year: 2024, productId: '000000000000000000000001' };
+        const renamed = { ...original, group: 'Preserves', name: 'Jam' };
+        const replacement = { ...original, productId: '000000000000000000000002' };
+
+        expect(getKey(renamed)).toBe(getKey(original));
+        expect(getKey(replacement)).not.toBe(getKey(original));
+        expect(getKey({ ...original, year: 2025 })).not.toBe(getKey(original));
+    });
 });
 
 describe('<UpdatingProductsContext>', () => {

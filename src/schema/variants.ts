@@ -3,7 +3,7 @@ import z from 'zod';
 import { deriveVariantKey } from '~/lib/utils/deriveVariantKey';
 import { SchemaError } from '~/schema/errors';
 import { groupIdentitySchema } from '~/schema/groups';
-import { optionalVariantName, validGroupName, validVariantName } from '~/schema/names';
+import { catalogIdSchema, optionalVariantName, validGroupName, validVariantName } from '~/schema/names';
 
 export { optionalVariantName, validVariantName, variantName } from '~/schema/names';
 
@@ -31,13 +31,18 @@ export const variantSchema = variantIdentitySchema.safeExtend({
     used: z.boolean().optional(),
     archivedAt: z.number().optional(),
 });
-export type Variant = z.infer<typeof variantSchema>;
+export type Variant = z.infer<typeof variantSchema> & { id?: string; groupId?: string };
+
+const variantRequestIdentity = variantIdentitySchema.safeExtend({
+    id: catalogIdSchema.optional(),
+    groupId: catalogIdSchema.optional(),
+});
 
 /**
  * Partial variant metadata update; omitted values stay omitted and identity-only requests are valid.
  * Order may be any finite number, suffix may be empty, and count must be at least 0.001 when provided.
  */
-export const updateVariantSchema = variantIdentitySchema.safeExtend({
+export const updateVariantSchema = variantRequestIdentity.safeExtend({
     order: z.number(SchemaError.InvalidRequest).optional(),
     suffix: z.string(SchemaError.InvalidRequest).optional(),
     count: z.number(SchemaError.InvalidRequest).min(0.001, SchemaError.InvalidRequest).optional(),
@@ -54,21 +59,28 @@ export type RenameVariant = z.infer<typeof renameVariantSchema>;
 /** Copies to a required group with optional metadata; an absent/blank target name lets the data layer reuse the source. */
 export const copyVariantSchema = updateVariantSchema.extend({
     targetGroup: validGroupName,
+    targetGroupId: catalogIdSchema.optional(),
     targetVariant: optionalVariantName,
 });
 export type CopyVariant = z.infer<typeof copyVariantSchema>;
 
 /** Variant deletion request containing only the strict group/variant identity. */
-export const deleteVariantSchema = variantIdentitySchema;
+export const deleteVariantSchema = variantRequestIdentity;
 export type DeleteVariant = z.infer<typeof deleteVariantSchema>;
 
 /**
  * Requires a nonempty map of normalized variant names to finite orders within a group.
  * Integer, non-negative, contiguous, and unique positions are not required.
  */
-export const reorderVariantsSchema = groupIdentitySchema.safeExtend({
-    variants: z.record(validVariantName, z.number()).refine((value) => Object.keys(value).length > 0),
-});
+export const reorderVariantsSchema = groupIdentitySchema
+    .safeExtend({
+        variants: z.record(validVariantName, z.number()).refine((value) => Object.keys(value).length > 0),
+        groupId: catalogIdSchema.optional(),
+        byId: z.boolean().optional(),
+    })
+    .refine(
+        ({ byId, variants }) => !byId || Object.keys(variants).every((id) => catalogIdSchema.safeParse(id).success)
+    );
 export type ReorderVariants = z.infer<typeof reorderVariantsSchema>;
 
 /** Creation fields use an optional display name instead of an existing identity and default omitted units to `vnt`. */

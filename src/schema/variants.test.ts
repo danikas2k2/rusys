@@ -27,6 +27,15 @@ describe('variant reorder schema', () => {
         });
     });
 
+    it('accepts the category and variant IDs and rejects a variant name in ID mode', () => {
+        const groupId = '000000000000000000000001';
+        const variantId = '000000000000000000000002';
+        const request = { group: 'A', groupId, variants: { [variantId]: 0 }, byId: true };
+
+        expect(reorderVariantsSchema.parse(request)).toStrictEqual(request);
+        expect(reorderVariantsSchema.safeParse({ ...request, variants: { Small: 0 } }).success).toBe(false);
+    });
+
     it('rejects unknown reorder fields', () => {
         expect(reorderVariantsSchema.safeParse({ group: 'A', variants: { Small: 0 }, user: 'client' }).success).toBe(
             false

@@ -13,8 +13,6 @@ export {
     deleteProductsVariant,
     moveProduct,
     renameProduct,
-    renameProductsGroup,
-    renameProductsVariant,
     setProductExpiryTolerance,
     setProductParent,
 } from './products/mutations';

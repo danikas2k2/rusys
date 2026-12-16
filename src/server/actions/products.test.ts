@@ -49,6 +49,7 @@ import { getVariants } from '~/server/data/variants';
 
 vi.mock(import('~/server/auth/session'));
 vi.mock(import('~/server/data/actionHistory'));
+vi.mock(import('~/server/data/catalogReferences'));
 vi.mock(import('~/server/data/common'));
 vi.mock(import('~/server/data/products'));
 vi.mock(import('~/server/data/groups'));
@@ -135,12 +136,12 @@ describe('product actions', () => {
         expect(getVariants).not.toHaveBeenCalled();
 
         products.resolve({ products: [], summary: [], years: [2026] });
-        await vi.waitFor(() => expect(getGroups).toHaveBeenCalledExactlyOnceWith(transactionSession));
+        await vi.waitFor(() => expect(getGroups).toHaveBeenCalledExactlyOnceWith(transactionSession, true));
 
         expect(getVariants).not.toHaveBeenCalled();
 
         groups.resolve([]);
-        await vi.waitFor(() => expect(getVariants).toHaveBeenCalledExactlyOnceWith(transactionSession));
+        await vi.waitFor(() => expect(getVariants).toHaveBeenCalledExactlyOnceWith(transactionSession, true));
         variants.resolve([]);
 
         await expect(result).resolves.toStrictEqual({
@@ -170,7 +171,7 @@ describe('product actions', () => {
         await expect(getProductsAction()).rejects.toBe(cause);
 
         expect(getProductsWithYears).toHaveBeenCalledExactlyOnceWith(transactionSession);
-        expect(getGroups).toHaveBeenCalledExactlyOnceWith(transactionSession);
+        expect(getGroups).toHaveBeenCalledExactlyOnceWith(transactionSession, true);
         expect(getVariants).not.toHaveBeenCalled();
     });
 
@@ -607,25 +608,25 @@ describe('product actions', () => {
             'set image',
             () => setProductImageAction({ group: 'A', name: 'P', image: 'image' }),
             setImage,
-            [{ group: 'A', name: 'P', image: 'image' }, transactionSession],
+            [{ group: 'A', name: 'P', image: 'image' }, transactionSession, expect.any(Function)],
         ],
         [
             'remove product image',
             () => setProductImageAction({ group: 'A', name: 'P', image: '' }),
             setImage,
-            [{ group: 'A', name: 'P', image: '' }, transactionSession],
+            [{ group: 'A', name: 'P', image: '' }, transactionSession, expect.any(Function)],
         ],
         [
             'set variant image',
             () => setVariantImageAction({ group: 'A', name: 'P', variant: 'v', image: 'image' }),
             setVariantImage,
-            [{ group: 'A', name: 'P', variant: 'v', image: 'image' }, transactionSession],
+            [{ group: 'A', name: 'P', variant: 'v', image: 'image' }, transactionSession, expect.any(Function)],
         ],
         [
             'remove variant image',
             () => setVariantImageAction({ group: 'A', name: 'P', variant: 'v', image: '' }),
             setVariantImage,
-            [{ group: 'A', name: 'P', variant: 'v', image: '' }, transactionSession],
+            [{ group: 'A', name: 'P', variant: 'v', image: '' }, transactionSession, expect.any(Function)],
         ],
         [
             'set amounts',

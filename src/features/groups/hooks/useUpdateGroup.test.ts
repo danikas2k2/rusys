@@ -1,6 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { MockData } from '@tests/MockData';
 
+import { CATALOG_CONFLICT } from '~/common/catalog';
 import { useUpdateGroup } from '~/features/groups/hooks/useUpdateGroup';
 import { trackFaroEvent } from '~/lib/observability/faro';
 import { uploadWithProgress } from '~/lib/utils/uploadWithProgress';
@@ -15,6 +16,17 @@ vi.mock(import('~/features/groups/hooks/useGetGroups'), () => ({ useGetGroups: (
 
 describe('useUpdateGroup', () => {
     afterEach(() => vi.clearAllMocks());
+
+    it('refreshes the catalog and reports a guarded edit conflict', async () => {
+        const request = { group: 'Trilitrai', annual: false };
+        const expected = { annual: true, review: false, image: '' };
+        vi.mocked(updateGroupAction).mockResolvedValueOnce(CATALOG_CONFLICT);
+        const { result } = renderHook(() => useUpdateGroup(), { wrapper: MockData });
+
+        await expect(result.current(request, undefined, expected)).rejects.toThrow(SchemaError.ConcurrentEdit);
+        expect(updateGroupAction).toHaveBeenCalledExactlyOnceWith(request, expected);
+        expect(refresh).toHaveBeenCalledExactlyOnceWith();
+    });
 
     it('propagates persistence failures and reports only static failure categories', async () => {
         const error = new Error('Sensitive persistence failure for Private group');

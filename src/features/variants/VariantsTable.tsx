@@ -23,6 +23,8 @@ import type { Variant } from '~/schema';
 
 import './VariantsTable.css';
 
+const variantKey = ({ id, group, variant }: Variant) => id ?? getId(group, variant);
+
 export function VariantsTable() {
     const [selectedGroup] = useGroupFilter();
     const [filter] = useQuickFilter();
@@ -42,22 +44,33 @@ export function VariantsTable() {
         items: variants,
         reordering,
         onDragEnd: handleDragEnd,
-    } = useReorderHandler<Variant, Pick<Variant, 'group' | 'variant'>>({
+    } = useReorderHandler<Variant, Pick<Variant, 'id' | 'group' | 'groupId' | 'variant'>>({
         items: variantsInGroup,
 
-        onReorder: (reordered, { group }) =>
-            reorderVariants({ group, variants: mapOrder(reordered, ({ variant }) => variant) }),
+        onReorder: (reordered, { group, groupId }) => {
+            const byId = reordered.every(({ id }) => !!id);
+            return reorderVariants({
+                group,
+                ...(groupId && { groupId }),
+                variants: mapOrder(reordered, ({ id, variant }) => (byId ? id! : variant)),
+                ...(byId && { byId }),
+            });
+        },
 
-        equals: (a, b) => a.group === b.group && a.variant === b.variant,
+        equals: (a, b) => (a.id ?? getId(a.group, a.variant)) === (b.id ?? getId(b.group, b.variant)),
 
         resolve: (id: UniqueIdentifier) => {
+            const found = variantsInGroup.find((variant) => variant.id === id);
+            if (found) {
+                return found;
+            }
             const [group, variant] = parseId(id, 2);
             return { group, variant };
         },
     });
 
     const renderDragOverlay = (activeId: UniqueIdentifier, columns: number[]) => {
-        const variant = variants.find((v) => getId(v.group, v.variant) === activeId);
+        const variant = variants.find((v) => variantKey(v) === activeId);
         return variant ? (
             <DragOverlayTable columns={columns}>
                 <VariantsRow variant={variant} reordering={reordering} dragDisabled={dragDisabled} />
@@ -87,10 +100,10 @@ export function VariantsTable() {
                         </Table.Tr>
                     </Table.Thead>
                     <Table.Tbody>
-                        <SortableContent items={variants.map(({ variant }) => getId(selectedGroup, variant))}>
+                        <SortableContent items={variants.map(variantKey)}>
                             {variants.map((variant) => (
                                 <VariantsRow
-                                    key={getId(variant.group, variant.variant)}
+                                    key={variantKey(variant)}
                                     variant={variant}
                                     reordering={reordering}
                                     dragDisabled={dragDisabled}

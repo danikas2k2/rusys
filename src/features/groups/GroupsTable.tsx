@@ -16,7 +16,6 @@ import { useGetGroups } from '~/features/groups/hooks/useGetGroups';
 import { useGroupsHasData } from '~/features/groups/hooks/useGroupsHasData';
 import { useReorderGroups } from '~/features/groups/hooks/useReorderGroups';
 import { useSortedGroups } from '~/features/groups/hooks/useSortedGroups';
-import { parseId } from '~/lib/utils/id';
 import { mapOrder } from '~/lib/utils/mapOrder';
 import type { Group } from '~/schema';
 
@@ -31,18 +30,24 @@ export function GroupsTable() {
         items: groups,
         reordering,
         onDragEnd: handleDragEnd,
-    } = useReorderHandler<Group, Pick<Group, 'group'>>({
+    } = useReorderHandler<Group, Pick<Group, 'id' | 'group'>>({
         items: useSortedGroups(),
 
-        onReorder: (reordered) => reorderGroups({ groups: mapOrder(reordered, ({ group }) => group) }),
+        onReorder: (reordered) => {
+            const byId = reordered.every(({ id }) => !!id);
+            return reorderGroups({
+                groups: mapOrder(reordered, ({ id, group }) => (byId ? id! : group)),
+                ...(byId && { byId }),
+            });
+        },
 
-        equals: (a, b) => a.group === b.group,
+        equals: (a, b) => (a.id ?? a.group) === (b.id ?? b.group),
 
-        resolve: (id: UniqueIdentifier) => ({ group: parseId(id, 1)[0] }),
+        resolve: (id: UniqueIdentifier) => ({ group: String(id) }),
     });
 
     const renderDragOverlay = (activeId: UniqueIdentifier, columns: number[]) => {
-        const group = groups.find((g) => g.group === activeId);
+        const group = groups.find((g) => (g.id ?? g.group) === activeId);
         return group ? (
             <DragOverlayTable columns={columns}>
                 <GroupsRow group={group} reordering={reordering} />
@@ -80,10 +85,10 @@ export function GroupsTable() {
                         </Table.Tr>
                     </Table.Thead>
                     <Table.Tbody>
-                        <SortableContent items={groups.map(({ group }) => group)}>
+                        <SortableContent items={groups.map(({ id, group }) => id ?? group)}>
                             {groups.map((group) => (
                                 <GroupsRow
-                                    key={group.group}
+                                    key={group.id ?? group.group}
                                     group={group}
                                     reordering={reordering}
                                     dragDisabled={dragDisabled}

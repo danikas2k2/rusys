@@ -4,7 +4,7 @@ import { getProductsFixture } from '@tests/fixtures';
 import _ from 'lodash';
 
 import { addVariantAmount } from '~/common/utils/amounts';
-import { SchemaError } from '~/schema';
+import { SchemaError, type Product, type YearAmounts } from '~/schema';
 import { classifyImage, deleteImages, saveImage } from '~/server/data/images';
 import {
     addProduct,
@@ -21,8 +21,6 @@ import {
     moveProduct,
     redoProduct,
     renameProduct,
-    renameProductsGroup,
-    renameProductsVariant,
     setAmounts,
     setImage,
     setMissing,
@@ -33,7 +31,7 @@ import {
     transferAmounts,
     undoProduct,
 } from '~/server/data/products';
-import { $all } from '~/server/data/tests/utils';
+import { productCatalogFixture, seedProductCatalog } from '~/server/data/tests/productCatalog';
 import { copyVariants } from '~/server/data/variants';
 import { db, withinTransaction } from '~/server/db';
 import { DEV_MODE_EMAIL } from '~/store/profile';
@@ -41,26 +39,61 @@ import { DEV_MODE_EMAIL } from '~/store/profile';
 vi.mock(import('~/server/db'));
 vi.mock(import('~/server/data/years'));
 vi.mock(import('~/server/data/groups'));
-vi.mock(import('~/server/data/variants'));
+vi.mock(import('~/server/data/variants'), async (original) => {
+    const actual = await original();
+    return { ...actual, copyVariants: vi.fn(actual.copyVariants) };
+});
 vi.mock(import('~/server/data/images'));
 
 describe('products', () => {
     vi.setConfig({ testTimeout: 30_000 });
 
     const products = getProductsFixture();
+    const fixture = async () => productCatalogFixture(await db());
+    const readProductsFixture = async () => (await fixture()).readAll();
 
     beforeEach(async () => {
-        await (await db()).collection('products').insertMany(products, { forceServerObjectId: true });
+        await seedProductCatalog(await db(), [
+            { group: 'Šaldyti', order: 3 },
+            { group: 'Test', order: 4 },
+        ]);
         // Echoes the image with no photo by default - matches how a non-photo-sized upload
         // classifies; individual tests override this when photo classification itself matters.
         vi.mocked(classifyImage).mockImplementation(async (image: string) => ({ image }));
     });
 
     afterEach(async () => {
-        await (await db()).collection('products').deleteMany({});
+        const database = await db();
+        await database.collection('products').deleteMany({});
+        await database.collection('groups').deleteMany({});
+        await database.collection('variants').deleteMany({});
+        vi.clearAllMocks();
     });
 
     describe('getProducts', () => {
+        async function withCatalogIds(expected: Product) {
+            const database = await db();
+            const group = await database.collection('groups').findOne({ group: expected.group });
+            const groupId = String(group!._id);
+            const product = await database.collection('products').findOne({ groupId, name: expected.name });
+            const variants = await database.collection('variants').find({ groupId }).toArray();
+            const variantIds = new Map(variants.map(({ _id, variant }) => [variant, String(_id)]));
+            const addVariantIds = <T extends YearAmounts>(years: readonly T[]) =>
+                years.map((year) => ({
+                    ...year,
+                    amounts: year.amounts.map((row) => ({ ...row, variantId: variantIds.get(row.variant) })),
+                }));
+            return {
+                ...expected,
+                id: String(product!._id),
+                groupId,
+                ...(expected.years && { years: addVariantIds(expected.years) }),
+                ...(expected.updates && {
+                    updates: expected.updates.map((update) => ({ ...update, years: addVariantIds(update.years) })),
+                }),
+            };
+        }
+
         it('includes catalog totals by consumption date independently of the stock year', async () => {
             const group = 'Daržovės';
             const name = 'Consumption boundary';
@@ -71,7 +104,9 @@ describe('products', () => {
             const source = entry('2025-09-01T00:00:00.000Z', -5, false);
             const correction = entry('2026-09-01T00:00:00.000Z', 2, false);
             correction.years[0].amounts.push({ variant: 'd', amount: -2, recycled: true });
-            await (await db()).collection('products').insertOne({
+            await (
+                await fixture()
+            ).insertOne({
                 group,
                 name,
                 years: [{ year: 23, amounts: [{ variant: 'd', amount: 8 }] }],
@@ -88,9 +123,14 @@ describe('products', () => {
 
             const { products: catalogProducts, summary } = await withinTransaction(getProductsWithYears);
 
-            expect(catalogProducts.find((product) => product.name === name)?.years).toStrictEqual([
-                { year: 23, amounts: [{ variant: 'd', amount: 8 }] },
-            ]);
+            const catalogEntry = catalogProducts.find((product) => product.name === name);
+            const projected = await withCatalogIds({
+                group,
+                name,
+                years: [{ year: 23, amounts: [{ variant: 'd', amount: 8 }] }],
+            });
+
+            expect(catalogEntry?.years).toStrictEqual(projected.years);
             expect(summary.find((product) => product.name === name)?.years).toStrictEqual([
                 { year: 24, amounts: [{ variant: 'd', amount: 1, recycled: false }] },
                 { year: 25, amounts: [{ variant: 'd', amount: 6, recycled: false }] },
@@ -105,7 +145,9 @@ describe('products', () => {
         });
 
         it('ignores zero and absent years when collecting the available years', async () => {
-            await (await db()).collection('products').insertMany([
+            await (
+                await fixture()
+            ).insertMany([
                 { group: 'Daržovės', name: 'No years' },
                 { group: 'Daržovės', name: 'Zero year', years: [{ year: 0, amounts: [] }] },
             ]);
@@ -118,19 +160,29 @@ describe('products', () => {
         });
 
         it('excludes products whose category is archived', async () => {
-            await (await db()).collection('groups').insertOne({ group: 'Uogienės', archivedAt: Date.now() });
+            await (
+                await db()
+            )
+                .collection('groups')
+                .updateOne({ group: 'Uogienės' }, { $set: { archivedAt: Date.now() } });
             try {
                 const visible = await withinTransaction((session) => getProducts([], session));
 
                 expect(visible.every(({ group }) => group !== 'Uogienės')).toBe(true);
                 expect(visible.some(({ group }) => group === 'Daržovės')).toBe(true);
             } finally {
-                await (await db()).collection('groups').deleteMany({ group: 'Uogienės' });
+                await (
+                    await db()
+                )
+                    .collection('groups')
+                    .updateOne({ group: 'Uogienės' }, { $unset: { archivedAt: '' } });
             }
         });
 
         it('includes product years beyond the default year window', async () => {
-            await (await db()).collection('products').insertOne({
+            await (
+                await fixture()
+            ).insertOne({
                 group: 'Daržovės',
                 name: 'Burokėliai',
                 years: [{ year: 25, amounts: [] }],
@@ -161,11 +213,7 @@ describe('products', () => {
                     ],
                 },
             ];
-            await (
-                await db()
-            )
-                .collection('products')
-                .insertOne({ group: 'Daržovės', name: 'History', updates, undates });
+            await (await fixture()).insertOne({ group: 'Daržovės', name: 'History', updates, undates });
             const result = (await withinTransaction((session) => getProducts([], session))).find(
                 ({ name }) => name === 'History'
             );
@@ -175,10 +223,8 @@ describe('products', () => {
 
         it('returns expiry tolerance days', async () => {
             await (
-                await db()
-            )
-                .collection('products')
-                .updateOne({ group: 'Daržovės', name: 'Morkos' }, { $set: { expiryToleranceDays: 365 } });
+                await fixture()
+            ).updateOne({ group: 'Daržovės', name: 'Morkos' }, { $set: { expiryToleranceDays: 365 } });
 
             await expect(withinTransaction((session) => getProducts([22], session))).resolves.toContainEqual(
                 expect.objectContaining({ group: 'Daržovės', name: 'Morkos', expiryToleranceDays: 365 })
@@ -186,7 +232,7 @@ describe('products', () => {
         });
 
         it('returns products for specified years', async () => {
-            await expect(withinTransaction((session) => getProducts([21, 22], session))).resolves.toStrictEqual([
+            const expected: Product[] = [
                 {
                     group: 'Daržovės',
                     name: 'Kopūstai',
@@ -215,11 +261,15 @@ describe('products', () => {
                     updates: products.find((product) => product.name === 'Braškės')?.updates,
                     historyYears: [21, 22],
                 },
-            ]);
+            ];
+
+            await expect(withinTransaction((session) => getProducts([21, 22], session))).resolves.toStrictEqual(
+                await Promise.all(expected.map(withCatalogIds))
+            );
         });
 
         it('returns products for different years', async () => {
-            await expect(withinTransaction((session) => getProducts([20, 21], session))).resolves.toStrictEqual([
+            const expected: Product[] = [
                 {
                     group: 'Daržovės',
                     name: 'Kopūstai',
@@ -233,11 +283,15 @@ describe('products', () => {
                     updates: products.find((product) => product.name === 'Avietės')?.updates,
                     historyYears: [20, 21, 22],
                 },
-            ]);
+            ];
+
+            await expect(withinTransaction((session) => getProducts([20, 21], session))).resolves.toStrictEqual(
+                await Promise.all(expected.map(withCatalogIds))
+            );
         });
 
         it('returns products for empty years', async () => {
-            await expect(withinTransaction((session) => getProducts([], session))).resolves.toStrictEqual([
+            const expected: Product[] = [
                 {
                     group: 'Daržovės',
                     name: 'Kopūstai',
@@ -266,7 +320,11 @@ describe('products', () => {
                     updates: products.find((product) => product.name === 'Braškės')?.updates,
                     historyYears: [21, 22],
                 },
-            ]);
+            ];
+
+            await expect(withinTransaction((session) => getProducts([], session))).resolves.toStrictEqual(
+                await Promise.all(expected.map(withCatalogIds))
+            );
         });
 
         it('returns no products for invalid years', async () => {
@@ -275,10 +333,8 @@ describe('products', () => {
 
         it('includes the image field when set', async () => {
             await (
-                await db()
-            )
-                .collection('products')
-                .updateOne({ group: 'Daržovės', name: 'Morkos' }, { $set: { image: '/images/ab/cd/morkos.png' } });
+                await fixture()
+            ).updateOne({ group: 'Daržovės', name: 'Morkos' }, { $set: { image: '/images/ab/cd/morkos.png' } });
 
             const morkos = (await withinTransaction((session) => getProducts([22], session))).find(
                 (p) => p.name === 'Morkos'
@@ -288,7 +344,9 @@ describe('products', () => {
         });
 
         it('returns stored image and variant photo fields without classifying on read', async () => {
-            await (await db()).collection('products').updateOne(
+            await (
+                await fixture()
+            ).updateOne(
                 { group: 'Daržovės', name: 'Morkos' },
                 {
                     $set: {
@@ -351,14 +409,17 @@ describe('products', () => {
             await expect(
                 withinTransaction((session) => addProduct({ group: 'Daržovės', name: 'Morkos' }, session))
             ).rejects.toThrow(SchemaError.NameAlreadyExists);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it('adds products for new group and specified name', async () => {
             await expect(
                 withinTransaction((session) => addProduct({ group: 'Šaldyti', name: 'Cukai' }, session))
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual([...products, { group: 'Šaldyti', name: 'Cukai' }]);
+            await expect(readProductsFixture()).resolves.toStrictEqual([
+                ...products,
+                { group: 'Šaldyti', name: 'Cukai' },
+            ]);
         });
 
         it.each`
@@ -367,7 +428,7 @@ describe('products', () => {
             ${'empty name'}  | ${'Uogienės'} | ${''}
         `('does not add products for $title', async ({ group, name }: { group: string; name: string }) => {
             await expect(withinTransaction((session) => addProduct({ group, name }, session))).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it('adds a product with a parent that exists in the same group', async () => {
@@ -376,7 +437,7 @@ describe('products', () => {
                     addProduct({ group: 'Daržovės', name: 'Morkos (Zewa)', parent: 'Morkos' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual([
+            await expect(readProductsFixture()).resolves.toStrictEqual([
                 ...products,
                 { group: 'Daržovės', name: 'Morkos (Zewa)', parent: 'Morkos' },
             ]);
@@ -388,7 +449,7 @@ describe('products', () => {
                     addProduct({ group: 'Daržovės', name: 'Morkos (Zewa)', parent: 'Neegzistuoja' }, session)
                 )
             ).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it('does not add a product whose parent exists but in a different group', async () => {
@@ -397,7 +458,7 @@ describe('products', () => {
                     addProduct({ group: 'Uogienės', name: 'Braškės (Zewa)', parent: 'Morkos' }, session)
                 )
             ).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it('does not add a product that is its own parent', async () => {
@@ -406,7 +467,7 @@ describe('products', () => {
                     addProduct({ group: 'Daržovės', name: 'Morkos', parent: 'Morkos' }, session)
                 )
             ).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
     });
 
@@ -426,7 +487,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as ProductRow[];
+            const all = (await readProductsFixture()) as ProductRow[];
 
             expect(all.find((p) => p.group === 'Daržovės' && p.name === 'Kopūstai')?.parent).toBe('Morkos');
         });
@@ -438,7 +499,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as ProductRow[];
+            const all = (await readProductsFixture()) as ProductRow[];
 
             expect(all.find((p) => p.group === 'Daržovės' && p.name === 'Morkos (Zewa)')?.parent).toBeUndefined();
         });
@@ -458,7 +519,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(false);
 
-            const all = (await $all('products')) as ProductRow[];
+            const all = (await readProductsFixture()) as ProductRow[];
 
             expect(all.find((p) => p.group === 'Daržovės' && p.name === 'Morkos')?.parent).toBeUndefined();
         });
@@ -478,7 +539,9 @@ describe('products', () => {
         it('does not hang when walking a pre-existing cyclic parent chain in the data', async () => {
             // Corrupted data: A and B already point at each other. Walking A's descendants must
             // terminate (via the visited-set guard) instead of looping forever.
-            await (await db()).collection('products').insertMany(
+            await (
+                await fixture()
+            ).insertMany(
                 [
                     { group: 'Daržovės', name: 'CiklinisA', parent: 'CiklinisB' },
                     { group: 'Daržovės', name: 'CiklinisB', parent: 'CiklinisA' },
@@ -492,7 +555,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as ProductRow[];
+            const all = (await readProductsFixture()) as ProductRow[];
 
             expect(all.find((p) => p.group === 'Daržovės' && p.name === 'CiklinisA')?.parent).toBe('Kopūstai');
         });
@@ -534,7 +597,9 @@ describe('products', () => {
         it('records a multi-year batch as one reversible update', async () => {
             const group = 'Daržovės';
             const name = 'Morkos';
-            const before = (await $all('products')).find((product) => product.group === group && product.name === name);
+            const before = (await readProductsFixture()).find(
+                (product) => product.group === group && product.name === name
+            );
             await withinTransaction(async (session) => {
                 await expect(
                     setAmounts({ group, name, year: 22, amounts: [{ variant: 'd', amount: -1 }] }, user, session)
@@ -545,14 +610,16 @@ describe('products', () => {
 
                 return true;
             });
-            const changed = (await $all('products')).find(
+            const changed = (await readProductsFixture()).find(
                 (product) => product.group === group && product.name === name
             );
 
             expect(changed?.updates?.at(-1)?.years.map((entry) => entry.year)).toStrictEqual([22, 23]);
 
             await withinTransaction((session) => undoProduct({ group, name, year: 22 }, session));
-            const undone = (await $all('products')).find((product) => product.group === group && product.name === name);
+            const undone = (await readProductsFixture()).find(
+                (product) => product.group === group && product.name === name
+            );
 
             expect(undone?.years).toStrictEqual(before?.years);
         });
@@ -563,7 +630,7 @@ describe('products', () => {
                     setAmounts({ group: 'Daržovės', name: 'Morkos', year: 22, amounts }, user, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '2.years.0.amounts', [
                         { variant: 'd', amount: 2 },
@@ -606,7 +673,7 @@ describe('products', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '2.years.0.amounts', [
                         { variant: 'd', amount: 3 },
@@ -630,7 +697,7 @@ describe('products', () => {
                     setAmounts({ group: 'Daržovės', name: 'Morkos', year: 0, amounts }, user, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '2.years.0.year', 0);
                     _.set(result, '2.years.0.amounts', [
@@ -676,7 +743,11 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { group: string; name: string; updates?: { comment?: string }[] }[];
+            const all = (await readProductsFixture()) as {
+                group: string;
+                name: string;
+                updates?: { comment?: string }[];
+            }[];
             const morkos = all.find((p) => p.group === 'Daržovės' && p.name === 'Morkos')!;
 
             expect(morkos.updates?.at(-1)?.comment).toBe('Pirktas kitas kiekis');
@@ -693,7 +764,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { group: string; name: string; years?: unknown }[];
+            const all = (await readProductsFixture()) as { group: string; name: string; years?: unknown }[];
             const morkos = all.find((p) => p.group === 'Daržovės' && p.name === 'Morkos')!;
 
             expect(morkos.years).toBeUndefined();
@@ -701,7 +772,7 @@ describe('products', () => {
 
         it('does not update products if no updates made', async () => {
             const bruknes = { group: 'Uogienės', name: 'Bruknės', years: [{ year: 21, amounts: [] }] };
-            await (await db()).collection('products').insertOne(bruknes, { forceServerObjectId: true });
+            await (await fixture()).insertOne(bruknes, { forceServerObjectId: true });
 
             await expect(
                 withinTransaction((session) =>
@@ -712,7 +783,7 @@ describe('products', () => {
                     )
                 )
             ).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual([...products, bruknes]);
+            await expect(readProductsFixture()).resolves.toStrictEqual([...products, bruknes]);
         });
 
         const change = { variant: 'p', amount: 1, recycled: false };
@@ -733,7 +804,7 @@ describe('products', () => {
                         setAmounts({ group, name, year, amounts: changes }, undefined, session)
                     )
                 ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
+                await expect(readProductsFixture()).resolves.toStrictEqual(products);
             }
         );
 
@@ -751,7 +822,7 @@ describe('products', () => {
                 )
             );
 
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.unset(result, '1.missing');
                     _.set(result, '1.years.0.amounts.0.amount', 1);
@@ -781,7 +852,7 @@ describe('products', () => {
                 )
             );
 
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '1.years.0.amounts.0.amount', 3);
                     _.update(result, '1.updates', (items: unknown[] | undefined) => [
@@ -802,7 +873,7 @@ describe('products', () => {
                 setAmounts({ group: 'Uogienės', name: 'Braškės', year: 22, amounts: [amount] }, user, session)
             );
 
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '1.years.0.amounts.0.amount', 1);
                     _.update(result, '1.updates', (items: unknown[] | undefined) => [
@@ -827,7 +898,7 @@ describe('products', () => {
                 )
             );
 
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.unset(result, '1.missing');
                     _.unset(result, '1.years');
@@ -863,7 +934,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 years?: { year: number; amounts: { variant: string; amount: number }[] }[];
@@ -924,7 +995,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 years?: { year: number; amounts: { variant: string; amount: number }[] }[];
@@ -943,7 +1014,9 @@ describe('products', () => {
     describe('moveConsumedToRecycled', () => {
         it('merges legacy false flags with missing flags while preserving a zero expiry', async () => {
             const sourceTime = Date.now() - 30 * 24 * 60 * 60 * 1000;
-            await (await db()).collection('products').insertOne({
+            await (
+                await fixture()
+            ).insertOne({
                 group: 'Test',
                 name: 'Legacy flags',
                 updates: [
@@ -1003,7 +1076,9 @@ describe('products', () => {
 
         it('moves only the selected session amount and restores it on undo', async () => {
             const sourceTime = Date.now() - 30 * 24 * 60 * 60 * 1000;
-            await (await db()).collection('products').insertOne({
+            await (
+                await fixture()
+            ).insertOne({
                 group: 'Test',
                 name: 'Transfer',
                 updates: [
@@ -1072,7 +1147,7 @@ describe('products', () => {
                     )
                 )
             ).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it('appends a new entry with a positive consumed line and a matching negative recycled line, leaving old history and current balance untouched', async () => {
@@ -1094,7 +1169,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.update(_.cloneDeep(products), '2.updates', (items: unknown[] | undefined) => [
                     ...(items ?? []),
                     {
@@ -1117,7 +1192,9 @@ describe('products', () => {
 
         it('carries suspicious/home/expiresAt flags through onto both lines', async () => {
             const sourceTime = Date.parse('2020-01-01T00:00:00.000Z');
-            await (await db()).collection('products').updateOne(
+            await (
+                await fixture()
+            ).updateOne(
                 { group: 'Daržovės', name: 'Morkos' },
                 {
                     $push: {
@@ -1161,7 +1238,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { updates: { years: { amounts: unknown[] }[] }[] }[];
+            const all = (await readProductsFixture()) as { updates: { years: { amounts: unknown[] }[] }[] }[];
 
             expect(all[2].updates.at(-1)?.years[0].amounts).toStrictEqual([
                 { variant: 'd', amount: 1, recycled: false, suspicious: true, home: true, expiresAt: 100 },
@@ -1190,7 +1267,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { undates?: unknown[] }[];
+            const all = (await readProductsFixture()) as { undates?: unknown[] }[];
 
             expect(all[2].undates).toBeUndefined();
         });
@@ -1224,7 +1301,7 @@ describe('products', () => {
                         )
                     )
                 ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
+                await expect(readProductsFixture()).resolves.toStrictEqual(products);
             }
         );
     });
@@ -1260,7 +1337,7 @@ describe('products', () => {
             );
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
 
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.set(_.cloneDeep(products), '2.undates', [
                     {
                         time,
@@ -1285,7 +1362,7 @@ describe('products', () => {
                 )
             );
 
-            const beforeUndo = (await $all('products')) as {
+            const beforeUndo = (await readProductsFixture()) as {
                 years?: { year: number; amounts: { variant: string; amount: number }[] }[];
             }[];
 
@@ -1293,7 +1370,7 @@ describe('products', () => {
             expect(beforeUndo[2].years).toBeUndefined();
 
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
-            const afterUndo = (await $all('products')) as {
+            const afterUndo = (await readProductsFixture()) as {
                 years?: { year: number; amounts: { variant: string; amount: number }[] }[];
             }[];
 
@@ -1315,7 +1392,7 @@ describe('products', () => {
             );
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
 
-            const all = (await $all('products')) as { updates?: unknown[]; undates?: unknown[] }[];
+            const all = (await readProductsFixture()) as { updates?: unknown[]; undates?: unknown[] }[];
             const morkos = all[2];
 
             expect(morkos.undates).toHaveLength(1);
@@ -1350,7 +1427,7 @@ describe('products', () => {
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
 
-            const all = (await $all('products')) as { updates?: unknown[]; undates?: unknown[] }[];
+            const all = (await readProductsFixture()) as { updates?: unknown[]; undates?: unknown[] }[];
             const morkos = all[2];
 
             expect(morkos.undates).toHaveLength(2);
@@ -1386,7 +1463,7 @@ describe('products', () => {
                 undoProduct({ group: 'Daržovės', name: 'Kopūstai', year: 21 }, session)
             );
 
-            const all = (await $all('products')) as { years?: { year: number }[]; updates?: unknown[] }[];
+            const all = (await readProductsFixture()) as { years?: { year: number }[]; updates?: unknown[] }[];
             const kopustai = all[3];
 
             expect(kopustai.years?.find((y) => y.year === 21)).toBeDefined();
@@ -1405,7 +1482,7 @@ describe('products', () => {
                     session
                 )
             );
-            const afterUpdate = (await $all('products')) as {
+            const afterUpdate = (await readProductsFixture()) as {
                 years?: { year: number; amounts: { variant: string; amount: number }[] }[];
             }[];
 
@@ -1414,7 +1491,7 @@ describe('products', () => {
 
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
             const afterUndo = (
-                (await $all('products')) as {
+                (await readProductsFixture()) as {
                     years?: { year: number; amounts: { variant: string; amount: number }[] }[];
                 }[]
             )[2].years?.[0].amounts[0].amount;
@@ -1431,14 +1508,14 @@ describe('products', () => {
                 )
             );
             const afterUpdate = (
-                (await $all('products')) as {
+                (await readProductsFixture()) as {
                     years?: { year: number; amounts: { variant: string; amount: number }[] }[];
                 }[]
             )[2].years?.[0].amounts[0].amount;
 
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
             const afterUndo = (
-                (await $all('products')) as {
+                (await readProductsFixture()) as {
                     years?: { year: number; amounts: { variant: string; amount: number }[] }[];
                 }[]
             )[2].years?.[0].amounts[0].amount;
@@ -1448,7 +1525,9 @@ describe('products', () => {
         });
 
         it('pulls just that year out of years when undo zeroes out an annual product that also has other years', async () => {
-            await (await db()).collection('products').updateOne(
+            await (
+                await fixture()
+            ).updateOne(
                 { group: 'Daržovės', name: 'Morkos' },
                 {
                     $set: {
@@ -1472,14 +1551,16 @@ describe('products', () => {
                 withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session))
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { years?: { year: number; amounts: unknown[] }[] }[];
+            const all = (await readProductsFixture()) as { years?: { year: number; amounts: unknown[] }[] }[];
 
             expect(all[2].years).toStrictEqual([{ year: 21, amounts: [{ variant: 'd', amount: 9 }] }]);
         });
 
         describe('non-annual item (year 0, combined amounts)', () => {
             it('replaces the whole combined years entry when stock remains after undo', async () => {
-                await (await db()).collection('products').updateOne(
+                await (
+                    await fixture()
+                ).updateOne(
                     { group: 'Daržovės', name: 'Morkos' },
                     {
                         $set: {
@@ -1500,13 +1581,15 @@ describe('products', () => {
                     withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 0 }, session))
                 ).resolves.toBe(true);
 
-                const all = (await $all('products')) as { years?: { year: number; amounts: unknown[] }[] }[];
+                const all = (await readProductsFixture()) as { years?: { year: number; amounts: unknown[] }[] }[];
 
                 expect(all[2].years).toStrictEqual([{ year: 0, amounts: [{ variant: 'd', amount: 7 }] }]);
             });
 
             it('unsets years entirely when undo brings combined stock to zero', async () => {
-                await (await db()).collection('products').updateOne(
+                await (
+                    await fixture()
+                ).updateOne(
                     { group: 'Daržovės', name: 'Morkos' },
                     {
                         $set: {
@@ -1527,7 +1610,7 @@ describe('products', () => {
                     withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 0 }, session))
                 ).resolves.toBe(true);
 
-                const all = (await $all('products')) as { years?: unknown }[];
+                const all = (await readProductsFixture()) as { years?: unknown }[];
 
                 expect(all[2].years).toBeUndefined();
             });
@@ -1564,21 +1647,21 @@ describe('products', () => {
                 )
             );
             const afterUpdate = (
-                (await $all('products')) as {
+                (await readProductsFixture()) as {
                     years?: { year: number; amounts: { variant: string; amount: number }[] }[];
                 }[]
             )[2].years?.[0].amounts[0].amount;
 
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
             const afterUndo = (
-                (await $all('products')) as {
+                (await readProductsFixture()) as {
                     years?: { year: number; amounts: { variant: string; amount: number }[] }[];
                 }[]
             )[2].years?.[0].amounts[0].amount;
 
             await withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
             const afterRedo = (
-                (await $all('products')) as {
+                (await readProductsFixture()) as {
                     years?: { year: number; amounts: { variant: string; amount: number }[] }[];
                 }[]
             )[2].years?.[0].amounts[0].amount;
@@ -1603,14 +1686,14 @@ describe('products', () => {
             );
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
 
-            const beforeRedo = (await $all('products')) as { updates?: unknown[]; undates?: unknown[] }[];
+            const beforeRedo = (await readProductsFixture()) as { updates?: unknown[]; undates?: unknown[] }[];
 
             expect(beforeRedo[2].updates).toHaveLength(2);
             expect(beforeRedo[2].undates).toHaveLength(1);
 
             await withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
 
-            const afterRedo = (await $all('products')) as { updates?: unknown[]; undates?: unknown[] }[];
+            const afterRedo = (await readProductsFixture()) as { updates?: unknown[]; undates?: unknown[] }[];
 
             expect(afterRedo[2].updates).toHaveLength(3);
             expect(afterRedo[2].undates).toBeUndefined();
@@ -1647,7 +1730,7 @@ describe('products', () => {
             await withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
             await withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
 
-            const all = (await $all('products')) as { updates?: unknown[]; undates?: unknown[] }[];
+            const all = (await readProductsFixture()) as { updates?: unknown[]; undates?: unknown[] }[];
             const morkos = all[2];
 
             expect(morkos.updates).toHaveLength(4);
@@ -1685,7 +1768,7 @@ describe('products', () => {
                 withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session))
             ).resolves.toBe(false);
 
-            const all = (await $all('products')) as { undates?: unknown[] }[];
+            const all = (await readProductsFixture()) as { undates?: unknown[] }[];
 
             expect(all[2].undates).toBeUndefined();
         });
@@ -1693,14 +1776,16 @@ describe('products', () => {
         it('undo on fixture product with pre-existing updates leaves undates with one entry', async () => {
             await withinTransaction((session) => undoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session));
 
-            const all = (await $all('products')) as { updates?: unknown[]; undates?: unknown[] }[];
+            const all = (await readProductsFixture()) as { updates?: unknown[]; undates?: unknown[] }[];
 
             expect(all[2].updates).toHaveLength(1);
             expect(all[2].undates).toHaveLength(1);
         });
 
         it('pulls just that year out of years when redo zeroes out an annual product that also has other years', async () => {
-            await (await db()).collection('products').updateOne(
+            await (
+                await fixture()
+            ).updateOne(
                 { group: 'Daržovės', name: 'Morkos' },
                 {
                     $set: {
@@ -1723,13 +1808,15 @@ describe('products', () => {
                 withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session))
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { years?: { year: number; amounts: unknown[] }[] }[];
+            const all = (await readProductsFixture()) as { years?: { year: number; amounts: unknown[] }[] }[];
 
             expect(all[2].years).toStrictEqual([{ year: 21, amounts: [{ variant: 'd', amount: 9 }] }]);
         });
 
         it('pushes a new year entry when redo applies to a year currently missing from years', async () => {
-            await (await db()).collection('products').updateOne(
+            await (
+                await fixture()
+            ).updateOne(
                 { group: 'Daržovės', name: 'Morkos' },
                 {
                     $unset: { years: 1 },
@@ -1749,14 +1836,16 @@ describe('products', () => {
                 withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 22 }, session))
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { years?: { year: number; amounts: unknown[] }[] }[];
+            const all = (await readProductsFixture()) as { years?: { year: number; amounts: unknown[] }[] }[];
 
             expect(all[2].years).toStrictEqual([{ year: 22, amounts: [{ variant: 'd', amount: 3 }] }]);
         });
 
         describe('non-annual item (year 0, combined amounts)', () => {
             it('replaces the whole combined years entry when stock remains after redo', async () => {
-                await (await db()).collection('products').updateOne(
+                await (
+                    await fixture()
+                ).updateOne(
                     { group: 'Daržovės', name: 'Morkos' },
                     {
                         $set: {
@@ -1776,13 +1865,15 @@ describe('products', () => {
                     withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 0 }, session))
                 ).resolves.toBe(true);
 
-                const all = (await $all('products')) as { years?: { year: number; amounts: unknown[] }[] }[];
+                const all = (await readProductsFixture()) as { years?: { year: number; amounts: unknown[] }[] }[];
 
                 expect(all[2].years).toStrictEqual([{ year: 0, amounts: [{ variant: 'd', amount: 3 }] }]);
             });
 
             it('unsets years entirely when redo brings combined stock to zero', async () => {
-                await (await db()).collection('products').updateOne(
+                await (
+                    await fixture()
+                ).updateOne(
                     { group: 'Daržovės', name: 'Morkos' },
                     {
                         $set: {
@@ -1802,7 +1893,7 @@ describe('products', () => {
                     withinTransaction((session) => redoProduct({ group: 'Daržovės', name: 'Morkos', year: 0 }, session))
                 ).resolves.toBe(true);
 
-                const all = (await $all('products')) as { years?: unknown }[];
+                const all = (await readProductsFixture()) as { years?: unknown }[];
 
                 expect(all[2].years).toBeUndefined();
             });
@@ -1880,7 +1971,7 @@ describe('products', () => {
                     renameProduct({ group: 'Daržovės', name: 'Morkos', targetName: 'Z' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(_.set(_.cloneDeep(products), '2.name', 'Z'));
+            await expect(readProductsFixture()).resolves.toStrictEqual(_.set(_.cloneDeep(products), '2.name', 'Z'));
         });
 
         it('renames products for different group', async () => {
@@ -1889,7 +1980,9 @@ describe('products', () => {
                     renameProduct({ group: 'Uogienės', name: 'Avietės', targetName: 'Agrastai' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(_.set(_.cloneDeep(products), '0.name', 'Agrastai'));
+            await expect(readProductsFixture()).resolves.toStrictEqual(
+                _.set(_.cloneDeep(products), '0.name', 'Agrastai')
+            );
         });
 
         it.each`
@@ -1906,7 +1999,7 @@ describe('products', () => {
                 await expect(
                     withinTransaction((session) => renameProduct({ group, name, targetName }, session))
                 ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
+                await expect(readProductsFixture()).resolves.toStrictEqual(products);
             }
         );
 
@@ -1916,7 +2009,7 @@ describe('products', () => {
                     renameProduct({ group: 'Uogienės', name: 'Avietės', targetName: 'Braškės' }, session)
                 )
             ).rejects.toThrow(SchemaError.NameAlreadyExists);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it("cascades the rename to children's parent field", async () => {
@@ -1930,7 +2023,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { group: string; name: string; parent?: string }[];
+            const all = (await readProductsFixture()) as { group: string; name: string; parent?: string }[];
 
             expect(all.find((p) => p.group === 'Daržovės' && p.name === 'Morkos (Zewa)')?.parent).toBe('Agurkėliai');
         });
@@ -1946,216 +2039,10 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { group: string; name: string; parent?: string }[];
+            const all = (await readProductsFixture()) as { group: string; name: string; parent?: string }[];
 
             expect(all.find((p) => p.group === 'Daržovės' && p.name === 'Morkos (Zewa)')?.parent).toBe('Morkos');
         });
-    });
-
-    describe('renameProductVariant', () => {
-        it('renames products variant', async () => {
-            await expect(
-                withinTransaction((session) => renameProductsVariant('Daržovės', 'd', '3/4', session))
-            ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
-                _.tap(_.cloneDeep(products), (result) => {
-                    _.set(result, '2.years.0.amounts.0.variant', '3/4');
-                    _.set(result, '2.updates.0.years.0.amounts.1.variant', '3/4');
-                })
-            );
-        });
-
-        it('renames products variant when some structure data is missing', async () => {
-            const d = {
-                group: 'Daržovės',
-                name: 'Pustuštis',
-                years: [
-                    { year: 21 },
-                    { year: 22, amounts: [{ variant: 'd', amount: 5 }] },
-                    { year: 24, amounts: [{ variant: 'd', amount: 5 }] },
-                ],
-                updates: [
-                    {
-                        time: Date.parse('2025-01-01T12:00:00.000Z'),
-                        years: [
-                            { year: 21 },
-                            { year: 22, amounts: [{ variant: 'd', amount: -1 }] },
-                            { year: 24, amounts: [{ variant: 'd', amount: -2 }] },
-                        ],
-                    },
-                ],
-            };
-
-            await (await db()).collection('products').insertOne(d, { forceServerObjectId: true });
-
-            await expect(
-                withinTransaction((session) => renameProductsVariant('Daržovės', 'd', '3/4', session))
-            ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
-                _.tap(_.cloneDeep([...products, d]), (result) => {
-                    _.set(result, '2.years.0.amounts.0.variant', '3/4');
-                    _.set(result, '2.updates.0.years.0.amounts.1.variant', '3/4');
-                    _.set(result, '4.years.1.amounts.0.variant', '3/4');
-                    _.set(result, '4.years.2.amounts.0.variant', '3/4');
-                    _.set(result, '4.updates.0.years.1.amounts.0.variant', '3/4');
-                    _.set(result, '4.updates.0.years.2.amounts.0.variant', '3/4');
-                })
-            );
-        });
-
-        it('renames products variant for different group', async () => {
-            await expect(
-                withinTransaction((session) => renameProductsVariant('Uogienės', 'p', '1/2', session))
-            ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
-                _.tap(_.cloneDeep(products), (result) => {
-                    _.set(result, '0.years.0.amounts.0.variant', '1/2');
-                    _.set(result, '0.updates.0.years.0.amounts.0.variant', '1/2');
-                    _.set(result, '0.updates.0.years.1.amounts.0.variant', '1/2');
-                    _.set(result, '0.updates.1.years.0.amounts.0.variant', '1/2');
-                    _.set(result, '0.updates.1.years.1.amounts.0.variant', '1/2');
-                    _.set(result, '0.updates.2.years.0.amounts.0.variant', '1/2');
-                    _.set(result, '1.years.0.amounts.0.variant', '1/2');
-                    _.set(result, '1.updates.0.years.0.amounts.0.variant', '1/2');
-                    _.set(result, '1.updates.1.years.0.amounts.0.variant', '1/2');
-                    _.set(result, '1.updates.2.years.0.amounts.0.variant', '1/2');
-                })
-            );
-        });
-
-        it('renames products variant on second year', async () => {
-            await withinTransaction((session) =>
-                setAmounts(
-                    {
-                        group: 'Daržovės',
-                        name: 'Kopūstai',
-                        year: 22,
-                        amounts: [{ variant: 'p', amount: 1, recycled: false }],
-                    },
-                    user,
-                    session
-                )
-            );
-
-            await expect(
-                withinTransaction((session) => renameProductsVariant('Daržovės', 'p', '1/2', session))
-            ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
-                _.tap(_.cloneDeep(products), (result) => {
-                    _.set(result, '2.updates.0.years.0.amounts.0.variant', '1/2');
-                    _.set(result, '3.years.0.amounts.0.variant', '1/2');
-                    _.update(result, '3.years', (items: unknown[] | undefined) => [
-                        ...(items ?? []),
-                        { year: 22, amounts: [{ variant: '1/2', amount: 1 }] },
-                    ]);
-                    _.update(result, '3.updates', (items: unknown[] | undefined) => [
-                        ...(items ?? []),
-                        {
-                            time,
-                            user,
-                            years: [{ year: 22, amounts: [{ variant: '1/2', amount: 1, recycled: false }] }],
-                        },
-                    ]);
-                })
-            );
-        });
-
-        it('renames products second variant on first year', async () => {
-            await withinTransaction((session) =>
-                setAmounts(
-                    {
-                        group: 'Daržovės',
-                        name: 'Kopūstai',
-                        year: 21,
-                        amounts: [{ variant: 'd', amount: 1, recycled: false }],
-                    },
-                    user,
-                    session
-                )
-            );
-
-            await expect(
-                withinTransaction((session) => renameProductsVariant('Daržovės', 'd', '3/4', session))
-            ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
-                _.tap(_.cloneDeep(products), (result) => {
-                    _.set(result, '2.years.0.amounts.0.variant', '3/4');
-                    _.set(result, '2.updates.0.years.0.amounts.1.variant', '3/4');
-                    _.update(result, '3.years.0.amounts', (items: unknown[] | undefined) => [
-                        ...(items ?? []),
-                        { variant: '3/4', amount: 1 },
-                    ]);
-                    _.update(result, '3.updates', (items: unknown[] | undefined) => [
-                        ...(items ?? []),
-                        {
-                            time,
-                            user,
-                            years: [{ year: 21, amounts: [{ variant: '3/4', amount: 1, recycled: false }] }],
-                        },
-                    ]);
-                })
-            );
-        });
-
-        it.each`
-            title                  | group         | variant  | targetVariant
-            ${'invalid group'}     | ${'Šaldyti'}  | ${'p'}   | ${'1/2'}
-            ${'invalid variant'}   | ${'Daržovės'} | ${'0.5'} | ${'1/2'}
-            ${'same variants'}     | ${'Daržovės'} | ${'p'}   | ${'p'}
-            ${'empty group'}       | ${''}         | ${'p'}   | ${'b'}
-            ${'empty variant'}     | ${'Daržovės'} | ${''}    | ${'b'}
-            ${'empty new variant'} | ${'Daržovės'} | ${'p'}   | ${''}
-        `(
-            'does not rename variant for $title',
-            async ({ group, variant, targetVariant }: { group: string; variant: string; targetVariant: string }) => {
-                await expect(
-                    withinTransaction((session) => renameProductsVariant(group, variant, targetVariant, session))
-                ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
-            }
-        );
-    });
-
-    describe('renameProductGroup', () => {
-        it('renames products group', async () => {
-            await expect(
-                withinTransaction((session) => renameProductsGroup('Daržovės', 'Šaldyti', session))
-            ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
-                _.tap(_.cloneDeep(products), (result) => {
-                    _.set(result, '2.group', 'Šaldyti');
-                    _.set(result, '3.group', 'Šaldyti');
-                })
-            );
-        });
-
-        it('renames different group', async () => {
-            await expect(
-                withinTransaction((session) => renameProductsGroup('Uogienės', 'Šaldyti', session))
-            ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
-                _.tap(_.cloneDeep(products), (result) => {
-                    _.set(result, '0.group', 'Šaldyti');
-                    _.set(result, '1.group', 'Šaldyti');
-                })
-            );
-        });
-
-        it.each`
-            title              | group         | targetGroup
-            ${'invalid group'} | ${'Šaldyti'}  | ${'Uogienės'}
-            ${'same groups'}   | ${'Daržovės'} | ${'Daržovės'}
-            ${'empty group'}   | ${''}         | ${'Daržovės'}
-            ${'empty variant'} | ${'Daržovės'} | ${''}
-        `(
-            'does not rename group for $title',
-            async ({ group, targetGroup }: { group: string; targetGroup: string }) => {
-                await expect(
-                    withinTransaction((session) => renameProductsGroup(group, targetGroup, session))
-                ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
-            }
-        );
     });
 
     describe('moveProduct', () => {
@@ -2165,7 +2052,9 @@ describe('products', () => {
                     moveProduct({ group: 'Daržovės', name: 'Morkos', targetGroup: 'Šaldyti' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(_.set(_.cloneDeep(products), '2.group', 'Šaldyti'));
+            await expect(readProductsFixture()).resolves.toStrictEqual(
+                _.set(_.cloneDeep(products), '2.group', 'Šaldyti')
+            );
         });
 
         it('moves products from different group', async () => {
@@ -2174,7 +2063,9 @@ describe('products', () => {
                     moveProduct({ group: 'Uogienės', name: 'Avietės', targetGroup: 'Šaldyti' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(_.set(_.cloneDeep(products), '0.group', 'Šaldyti'));
+            await expect(readProductsFixture()).resolves.toStrictEqual(
+                _.set(_.cloneDeep(products), '0.group', 'Šaldyti')
+            );
         });
 
         it('moves products with new name', async () => {
@@ -2186,7 +2077,7 @@ describe('products', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '2.group', 'Šaldyti');
                     _.set(result, '2.name', 'Agurkėliai');
@@ -2200,7 +2091,9 @@ describe('products', () => {
                     moveProduct({ group: 'Daržovės', name: 'Morkos', targetGroup: 'Šaldyti', targetName: '' }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(_.set(_.cloneDeep(products), '2.group', 'Šaldyti'));
+            await expect(readProductsFixture()).resolves.toStrictEqual(
+                _.set(_.cloneDeep(products), '2.group', 'Šaldyti')
+            );
         });
 
         it.each`
@@ -2218,7 +2111,7 @@ describe('products', () => {
                 await expect(
                     withinTransaction((session) => moveProduct({ group, name, targetGroup }, session))
                 ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
+                await expect(readProductsFixture()).resolves.toStrictEqual(products);
             }
         );
 
@@ -2233,7 +2126,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { group: string; name: string; parent?: string }[];
+            const all = (await readProductsFixture()) as { group: string; name: string; parent?: string }[];
             const moved = all.find((p) => p.group === 'Šaldyti' && p.name === 'Morkos (Zewa)');
 
             expect(moved?.parent).toBeUndefined();
@@ -2247,7 +2140,9 @@ describe('products', () => {
             await expect(
                 withinTransaction((session) => deleteProduct({ group: 'Daržovės', name: 'Morkos' }, session))
             ).resolves.toBe(true);
-            expect((await $all('products')).find((p) => p.group === 'Daržovės' && p.name === 'Morkos')).toMatchObject({
+            expect(
+                (await readProductsFixture()).find((p) => p.group === 'Daržovės' && p.name === 'Morkos')
+            ).toMatchObject({
                 archivedAt: expect.any(Number),
                 years: products[2]?.years,
                 updates: products[2]?.updates,
@@ -2258,7 +2153,9 @@ describe('products', () => {
             await expect(
                 withinTransaction((session) => deleteProduct({ group: 'Uogienės', name: 'Avietės' }, session))
             ).resolves.toBe(true);
-            expect((await $all('products')).find((p) => p.group === 'Uogienės' && p.name === 'Avietės')).toMatchObject({
+            expect(
+                (await readProductsFixture()).find((p) => p.group === 'Uogienės' && p.name === 'Avietės')
+            ).toMatchObject({
                 archivedAt: expect.any(Number),
                 years: products[0]?.years,
                 updates: products[0]?.updates,
@@ -2273,7 +2170,7 @@ describe('products', () => {
             ${'empty name'}    | ${'Daržovės'} | ${''}
         `('does not delete products for $title', async ({ group, name }: { group: string; name: string }) => {
             await expect(withinTransaction((session) => deleteProduct({ group, name }, session))).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it('keeps the image file for an archived product', async () => {
@@ -2334,7 +2231,7 @@ describe('products', () => {
 
             expect(deleteImages).not.toHaveBeenCalled();
 
-            const all = (await $all('products')) as { group: string; name: string }[];
+            const all = (await readProductsFixture()) as { group: string; name: string }[];
 
             expect(all.some((p) => p.group === 'Daržovės' && p.name === 'Morkos')).toBe(true);
         });
@@ -2348,7 +2245,7 @@ describe('products', () => {
                 withinTransaction((session) => deleteProduct({ group: 'Daržovės', name: 'Kopūstai' }, session))
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as { group: string; name: string }[];
+            const all = (await readProductsFixture()) as { group: string; name: string }[];
 
             expect(all.find((p) => p.group === 'Daržovės' && p.name === 'Kopūstai')).toMatchObject({
                 archivedAt: expect.any(Number),
@@ -2371,7 +2268,7 @@ describe('products', () => {
             expect(saveImage).toHaveBeenCalledWith('data:image/png;base64,AAA');
             expect(classifyImage).toHaveBeenCalledWith('/images/ab/cd/new-image.png');
             expect(deleteImages).toHaveBeenCalledWith(undefined, undefined);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.set(_.cloneDeep(products), '2.image', '/images/ab/cd/new-image.png')
             );
         });
@@ -2389,7 +2286,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '2.image', '/images/ab/cd/thumb.png');
                     _.set(result, '2.photo', '/images/ab/cd/saved.png');
@@ -2422,7 +2319,7 @@ describe('products', () => {
             await withinTransaction((session) => setImage({ group: 'Daržovės', name: 'Morkos', image: '' }, session));
 
             expect(deleteImages).toHaveBeenCalledWith('/images/old/old.png', undefined);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it('does not touch image files when the image is unchanged', async () => {
@@ -2450,7 +2347,7 @@ describe('products', () => {
             await expect(
                 withinTransaction((session) => setImage({ group, name, image: 'data:image/png;base64,AAA' }, session))
             ).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
     });
 
@@ -2471,7 +2368,7 @@ describe('products', () => {
 
             expect(saveImage).toHaveBeenCalledWith('data:image/png;base64,AAA');
             expect(deleteImages).toHaveBeenCalledWith(undefined, undefined);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.set(_.cloneDeep(products), '2.variantImages.d', '/images/ab/cd/new-image.png')
             );
         });
@@ -2492,7 +2389,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '2.variantImages.d', '/images/ab/cd/thumb.png');
                     _.set(result, '2.variantPhotos.d', '/images/ab/cd/saved.png');
@@ -2536,7 +2433,9 @@ describe('products', () => {
             );
 
             expect(deleteImages).toHaveBeenCalledWith('/images/old/old.png', undefined);
-            await expect($all('products')).resolves.toStrictEqual(_.set(_.cloneDeep(products), '2.variantImages', {}));
+            await expect(readProductsFixture()).resolves.toStrictEqual(
+                _.set(_.cloneDeep(products), '2.variantImages', {})
+            );
         });
 
         it('does not touch image files when the image is unchanged', async () => {
@@ -2579,7 +2478,7 @@ describe('products', () => {
             );
 
             expect(deleteImages).toHaveBeenCalledWith(undefined, undefined);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '2.variantImages.d', '/images/old/d.png');
                     _.set(result, '2.variantImages.p', '/images/ab/cd/p.png');
@@ -2602,7 +2501,7 @@ describe('products', () => {
                         setVariantImage({ group, name, variant, image: 'data:image/png;base64,AAA' }, session)
                     )
                 ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
+                await expect(readProductsFixture()).resolves.toStrictEqual(products);
             }
         );
     });
@@ -2612,7 +2511,7 @@ describe('products', () => {
             await expect(withinTransaction((session) => deleteProductsVariant('Daržovės', 'p', session))).resolves.toBe(
                 false
             );
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it.each`
@@ -2625,14 +2524,14 @@ describe('products', () => {
             await expect(withinTransaction((session) => deleteProductsVariant(group, variant, session))).resolves.toBe(
                 false
             );
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
     });
 
     describe('deleteProductGroup', () => {
         it('does not remove products when a category is archived', async () => {
             await expect(withinTransaction((session) => deleteProductsGroup('Daržovės', session))).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it.each`
@@ -2641,7 +2540,7 @@ describe('products', () => {
             ${'empty group'}   | ${''}
         `('does not delete variant for $title', async ({ group }: { group: string }) => {
             await expect(withinTransaction((session) => deleteProductsGroup(group, session))).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
     });
 
@@ -2652,7 +2551,7 @@ describe('products', () => {
                     setRemoving({ group: 'Daržovės', name: 'Morkos', year: 22, removing: true }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.set(_.cloneDeep(products), '2.years.0.removing', true)
             );
         });
@@ -2663,7 +2562,7 @@ describe('products', () => {
                     setRemoving({ group: 'Uogienės', name: 'Braškės', year: 22, removing: true }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.set(_.cloneDeep(products), '1.years.0.removing', true)
             );
         });
@@ -2674,7 +2573,7 @@ describe('products', () => {
                     setRemoving({ group: 'Daržovės', name: 'Kopūstai', year: 21, removing: false }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.update(_.cloneDeep(products), '3.years.0', (year) => _.omit(year, 'removing'))
             );
         });
@@ -2705,7 +2604,7 @@ describe('products', () => {
                 await expect(
                     withinTransaction((session) => setRemoving({ group, name, year, removing }, session))
                 ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
+                await expect(readProductsFixture()).resolves.toStrictEqual(products);
             }
         );
     });
@@ -2717,7 +2616,7 @@ describe('products', () => {
                     setMissing({ group: 'Uogienės', name: 'Avietės', missing: true }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(_.set(_.cloneDeep(products), '0.missing', true));
+            await expect(readProductsFixture()).resolves.toStrictEqual(_.set(_.cloneDeep(products), '0.missing', true));
         });
 
         it('unsets missing item', async () => {
@@ -2726,7 +2625,7 @@ describe('products', () => {
                     setMissing({ group: 'Uogienės', name: 'Braškės', missing: false }, session)
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.update(_.cloneDeep(products), '1', (product) => _.omit(product, 'missing'))
             );
         });
@@ -2745,7 +2644,7 @@ describe('products', () => {
                 await expect(
                     withinTransaction((session) => setMissing({ group, name, missing }, session))
                 ).resolves.toBe(false);
-                await expect($all('products')).resolves.toStrictEqual(products);
+                await expect(readProductsFixture()).resolves.toStrictEqual(products);
             }
         );
     });
@@ -2765,7 +2664,7 @@ describe('products', () => {
                     )
                 )
             ).resolves.toBe(true);
-            await expect($all('products')).resolves.toStrictEqual(
+            await expect(readProductsFixture()).resolves.toStrictEqual(
                 _.tap(_.cloneDeep(products), (result) => {
                     _.set(result, '0.missing', true);
                     _.unset(result, '1.missing');
@@ -2775,7 +2674,7 @@ describe('products', () => {
 
         it('does nothing for an empty list', async () => {
             await expect(withinTransaction((session) => setMissingBulk({ updates: [] }, session))).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
 
         it('does nothing when nothing actually changes', async () => {
@@ -2792,7 +2691,7 @@ describe('products', () => {
                     )
                 )
             ).resolves.toBe(false);
-            await expect($all('products')).resolves.toStrictEqual(products);
+            await expect(readProductsFixture()).resolves.toStrictEqual(products);
         });
     });
 
@@ -2873,7 +2772,9 @@ describe('products', () => {
     describe('updateProduct with suspicious amounts', () => {
         it('stores suspicious flag in history amounts', async () => {
             const product = { group: 'Daržovės', name: 'Morkos' };
-            await (await db()).collection('products').updateOne(product, {
+            await (
+                await fixture()
+            ).updateOne(product, {
                 $set: { years: [{ year: 22, amounts: [{ variant: 'd', amount: 2, suspicious: true }] }] },
             });
 
@@ -2891,7 +2792,7 @@ describe('products', () => {
                 )
             ).resolves.toBe(true);
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 updates?: {
                     years: { year: number; amounts: { variant: string; amount: number; suspicious?: boolean }[] }[];
                 }[];
@@ -2904,12 +2805,8 @@ describe('products', () => {
         });
 
         it('stores suspicious flag in years.amounts', async () => {
-            await (await db()).collection('products').deleteMany({ group: 'Daržovės', name: 'Morkos' });
-            await (
-                await db()
-            )
-                .collection('products')
-                .insertOne({ group: 'Daržovės', name: 'Morkos' }, { forceServerObjectId: true });
+            await (await fixture()).deleteMany({ group: 'Daržovės', name: 'Morkos' });
+            await (await fixture()).insertOne({ group: 'Daržovės', name: 'Morkos' }, { forceServerObjectId: true });
 
             await withinTransaction((session) =>
                 setAmounts(
@@ -2924,7 +2821,7 @@ describe('products', () => {
                 )
             );
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 years?: { year: number; amounts: { variant: string; amount: number; suspicious?: boolean }[] }[];
@@ -2936,8 +2833,10 @@ describe('products', () => {
         });
 
         it('does NOT merge suspicious and non-suspicious amounts for same variant', async () => {
-            await (await db()).collection('products').deleteMany({ group: 'Daržovės', name: 'Morkos' });
-            await (await db()).collection('products').insertOne(
+            await (await fixture()).deleteMany({ group: 'Daržovės', name: 'Morkos' });
+            await (
+                await fixture()
+            ).insertOne(
                 {
                     group: 'Daržovės',
                     name: 'Morkos',
@@ -2959,7 +2858,7 @@ describe('products', () => {
                 )
             );
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 years?: { year: number; amounts: { variant: string; amount: number; suspicious?: boolean }[] }[];
@@ -2976,12 +2875,8 @@ describe('products', () => {
 
     describe('updateProduct with home amounts', () => {
         it('stores home flag in history amounts', async () => {
-            await (await db()).collection('products').deleteMany({ group: 'Daržovės', name: 'Morkos' });
-            await (
-                await db()
-            )
-                .collection('products')
-                .insertOne({ group: 'Daržovės', name: 'Morkos' }, { forceServerObjectId: true });
+            await (await fixture()).deleteMany({ group: 'Daržovės', name: 'Morkos' });
+            await (await fixture()).insertOne({ group: 'Daržovės', name: 'Morkos' }, { forceServerObjectId: true });
 
             await withinTransaction((session) =>
                 setAmounts(
@@ -2991,7 +2886,7 @@ describe('products', () => {
                 )
             );
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 updates?: {
@@ -3006,12 +2901,8 @@ describe('products', () => {
         });
 
         it('stores home flag in years.amounts', async () => {
-            await (await db()).collection('products').deleteMany({ group: 'Daržovės', name: 'Morkos' });
-            await (
-                await db()
-            )
-                .collection('products')
-                .insertOne({ group: 'Daržovės', name: 'Morkos' }, { forceServerObjectId: true });
+            await (await fixture()).deleteMany({ group: 'Daržovės', name: 'Morkos' });
+            await (await fixture()).insertOne({ group: 'Daržovės', name: 'Morkos' }, { forceServerObjectId: true });
 
             await withinTransaction((session) =>
                 setAmounts(
@@ -3021,7 +2912,7 @@ describe('products', () => {
                 )
             );
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 years?: { year: number; amounts: { variant: string; amount: number; home?: boolean }[] }[];
@@ -3033,8 +2924,10 @@ describe('products', () => {
         });
 
         it('does NOT merge home and non-home amounts for same variant', async () => {
-            await (await db()).collection('products').deleteMany({ group: 'Daržovės', name: 'Morkos' });
-            await (await db()).collection('products').insertOne(
+            await (await fixture()).deleteMany({ group: 'Daržovės', name: 'Morkos' });
+            await (
+                await fixture()
+            ).insertOne(
                 {
                     group: 'Daržovės',
                     name: 'Morkos',
@@ -3051,7 +2944,7 @@ describe('products', () => {
                 )
             );
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 years?: { year: number; amounts: { variant: string; amount: number; home?: boolean }[] }[];
@@ -3082,7 +2975,7 @@ describe('products', () => {
         };
 
         beforeEach(async () => {
-            await (await db()).collection('products').insertOne({ ...homeProduct }, { forceServerObjectId: true });
+            await (await fixture()).insertOne({ ...homeProduct }, { forceServerObjectId: true });
         });
 
         it('auto-consumes home balance when pantry consume arrives for variant with home amounts', async () => {
@@ -3122,7 +3015,7 @@ describe('products', () => {
                 )
             );
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 updates?: {
@@ -3199,7 +3092,7 @@ describe('products', () => {
                 )
             );
 
-            const all = (await $all('products')) as {
+            const all = (await readProductsFixture()) as {
                 group: string;
                 name: string;
                 updates?: { years: { year: number; amounts: { variant: string; home?: boolean }[] }[] }[];
@@ -3238,32 +3131,43 @@ describe('products', () => {
     it('rolls back the source stock when the target write has no effect', async () => {
         const database = await db();
         const collection = database.collection('products');
-        const targetDatabase = {
-            ...database,
-            collection: () => ({ ...collection, bulkWrite: vi.fn(async () => ({ modifiedCount: 0 })) }),
-        };
-        vi.mocked(db)
-            .mockResolvedValueOnce(database)
-            .mockResolvedValueOnce(database)
-            .mockResolvedValueOnce(targetDatabase as never);
+        const getCollection = database.collection.bind(database);
+        const originalDb = vi.mocked(db).getMockImplementation()!;
+        const write = collection.bulkWrite.bind(collection);
+        const bulk = vi
+            .spyOn(collection, 'bulkWrite')
+            .mockImplementationOnce(write)
+            .mockResolvedValueOnce({ modifiedCount: 0 } as Awaited<ReturnType<typeof write>>);
+        const lookup = vi
+            .spyOn(database, 'collection')
+            .mockImplementation((name) => (name === 'products' ? collection : getCollection(name)));
+        vi.mocked(db).mockResolvedValue(database);
 
-        await expect(
-            withinTransaction((session) =>
-                transferAmounts(
-                    {
-                        group: 'Daržovės',
-                        name: 'Morkos',
-                        year: 22,
-                        targetGroup: 'Daržovės',
-                        targetName: 'Kopūstai',
-                        amounts: [{ variant: 'd', amount: 1 }],
-                    },
-                    'session@example.com',
-                    session
+        try {
+            await expect(
+                withinTransaction((session) =>
+                    transferAmounts(
+                        {
+                            group: 'Daržovės',
+                            name: 'Morkos',
+                            year: 22,
+                            targetGroup: 'Daržovės',
+                            targetName: 'Kopūstai',
+                            amounts: [{ variant: 'd', amount: 1 }],
+                        },
+                        'session@example.com',
+                        session
+                    )
                 )
-            )
-        ).rejects.toThrow(SchemaError.RequestFailed);
-        await expect($all('products')).resolves.toStrictEqual(products);
+            ).rejects.toThrow(SchemaError.RequestFailed);
+            expect(bulk).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.mocked(db).mockImplementation(originalDb);
+            bulk.mockRestore();
+            lookup.mockRestore();
+        }
+
+        await expect(readProductsFixture()).resolves.toStrictEqual(products);
     });
 
     describe('getProductUpdates and getProductUndates', () => {

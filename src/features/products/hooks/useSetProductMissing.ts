@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
+import { matchesProduct, productKeyParts } from '~/common/catalog';
 import { useGetProducts } from '~/features/products/hooks/useGetProducts';
 import { trackFaroEvent } from '~/lib/observability/faro';
 import { runProductMutation } from '~/lib/productMutationQueue';
@@ -21,15 +22,13 @@ export function useSetProductMissing(): (request: SetProductMissing) => Promise<
                 return;
             }
 
-            await runProductMutation(client, ['missing', group, name], async () => {
+            await runProductMutation(client, ['missing', ...productKeyParts(request)], async () => {
                 const previousMissing = client
                     .getQueryData<readonly Product[]>(CATALOG_KEYS.products)
-                    ?.find((product) => product.group === group && product.name === name)?.missing;
+                    ?.find((product) => matchesProduct(product, request))?.missing;
                 client.setQueryData<readonly Product[]>(CATALOG_KEYS.products, (products) =>
                     products?.map((product) =>
-                        product.group === group && product.name === name
-                            ? { ...product, missing: missing || undefined }
-                            : product
+                        matchesProduct(product, request) ? { ...product, missing: missing || undefined } : product
                     )
                 );
 
@@ -41,7 +40,7 @@ export function useSetProductMissing(): (request: SetProductMissing) => Promise<
                     trackFaroEvent('data_action', { entity: 'product', action: 'set_missing', result: 'error' });
                     client.setQueryData<readonly Product[]>(CATALOG_KEYS.products, (products) =>
                         products?.map((product) => {
-                            if (product.group !== group || product.name !== name) {
+                            if (!matchesProduct(product, request)) {
                                 return product;
                             }
                             const restored = { ...product };

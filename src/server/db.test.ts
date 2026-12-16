@@ -1,11 +1,13 @@
 import { MongoClient, type ClientSession, type Db } from 'mongodb';
 
+import { CATALOG_SCHEMA_VERSION } from '~/common/catalog';
 import { $clients, $dbs, createMissingIndexes, db, getClient, withinTransaction } from '~/server/db';
 import { FakeMongo } from '../../vitest/fakeDb';
 
 describe('db', () => {
     const createIndexes = vi.fn().mockResolvedValue([]);
-    const collection = vi.fn(() => ({ createIndexes }));
+    const findOne = vi.fn();
+    const collection = vi.fn(() => ({ createIndexes, findOne }));
     const database = { databaseName: 'test', collection } as unknown as Db;
     const session = {
         startTransaction: vi.fn(),
@@ -40,6 +42,40 @@ describe('db', () => {
         await getClient('mongodb://other');
 
         expect(MongoClient.connect).toHaveBeenCalledTimes(2);
+    });
+
+    it('shares initialization between concurrent transactions and database reads', async () => {
+        const [first, second, result] = await Promise.all([
+            db(),
+            db(),
+            withinTransaction(async (activeSession) => {
+                expect(activeSession).toBe(session);
+
+                return db();
+            }),
+        ]);
+
+        expect(first).toBe(database);
+        expect(second).toBe(first);
+        expect(result).toBe(first);
+        expect(MongoClient.connect).toHaveBeenCalledExactlyOnceWith('mongodb://test', {});
+        expect(client.db).toHaveBeenCalledExactlyOnceWith('test');
+        expect(createIndexes).toHaveBeenCalledTimes(5);
+    });
+
+    it('requires a current catalog before initializing a development database', async () => {
+        vi.stubEnv('NODE_ENV', 'development');
+        findOne.mockResolvedValueOnce(null);
+
+        await expect(db()).rejects.toThrow('Catalog schema migration is pending');
+        expect(createIndexes).not.toHaveBeenCalled();
+
+        findOne.mockResolvedValueOnce({ _id: 'catalog', version: CATALOG_SCHEMA_VERSION });
+
+        await expect(db()).resolves.toBe(database);
+        expect(createIndexes).toHaveBeenCalledWith(
+            expect.arrayContaining([expect.objectContaining({ name: 'group_id_name', unique: true })])
+        );
     });
 
     it('does not cache a failed connection', async () => {
@@ -122,7 +158,7 @@ describe('db', () => {
             'sessions',
         ]);
         expect(createIndexes).toHaveBeenCalledWith(
-            expect.arrayContaining([expect.objectContaining({ name: 'group_name', unique: true })])
+            expect.arrayContaining([expect.objectContaining({ name: 'group_id_name', unique: true })])
         );
         expect(createIndexes).toHaveBeenCalledWith(
             expect.arrayContaining([expect.objectContaining({ name: 'expires_at', expireAfterSeconds: 0 })])
@@ -186,6 +222,16 @@ describe('db', () => {
         ).rejects.toThrow('Failed');
 
         expect(session.abortTransaction).toHaveBeenCalledExactlyOnceWith();
+        expect(session.endSession).toHaveBeenCalledExactlyOnceWith();
+    });
+
+    it('preserves the commit error when the transaction can no longer be aborted', async () => {
+        const unconfirmed = new Error('Commit unconfirmed');
+        vi.mocked(session.commitTransaction).mockRejectedValueOnce(unconfirmed);
+        vi.mocked(session.abortTransaction).mockRejectedValueOnce(new Error('Transaction already completed'));
+
+        await expect(withinTransaction(async () => true)).rejects.toBe(unconfirmed);
+
         expect(session.endSession).toHaveBeenCalledExactlyOnceWith();
     });
 

@@ -229,6 +229,34 @@ describe('<VariantImagePicker>', () => {
         });
     });
 
+    it('sends the stable product and variant IDs when replacing or removing the image', async () => {
+        const setVariantImage = vi.fn().mockResolvedValue(undefined);
+        vi.mocked(useSetVariantImage).mockReturnValue(setVariantImage);
+        const identity = {
+            group: 'Fruit',
+            name: 'Berry',
+            variant: 'Jar',
+            productId: '000000000000000000000001',
+            variantId: '000000000000000000000002',
+        };
+        render(
+            <MockApp>
+                <VariantImagePicker {...identity} image="/images/ab/cd/v.png" />
+            </MockApp>
+        );
+
+        await user.upload(
+            screen.getByPlaceholderText('Please choose an image'),
+            new File(['image'], 'image.png', { type: 'image/png' })
+        );
+
+        await waitFor(() => expect(setVariantImage).toHaveBeenCalledWith({ ...identity, image: token }));
+
+        await user.click(screen.getByRole('button', { name: 'Remove image' }));
+
+        expect(setVariantImage).toHaveBeenLastCalledWith({ ...identity, image: '' });
+    });
+
     it('shows an error when removing the image fails', async () => {
         const setVariantImage = vi.fn().mockRejectedValueOnce('Failed to remove');
         vi.mocked(useSetVariantImage).mockReturnValue(setVariantImage);

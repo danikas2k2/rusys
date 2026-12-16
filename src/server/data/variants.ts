@@ -1,16 +1,19 @@
-import { type ClientSession } from 'mongodb';
+import { ObjectId, type ClientSession } from 'mongodb';
 
 import { SchemaError, type CopyVariant, type RenameVariant, type UpdateVariant, type Variant } from '~/schema';
+import { findGroupId, lockCatalogReferences } from '~/server/data/catalogReferences';
 import { handleDuplicate, hasEffect } from '~/server/data/utils';
 import { db } from '~/server/db';
+
+export type StoredVariant = Omit<Variant, 'id' | 'group' | 'used'> & { groupId: string };
 
 const rejectDuplicateVariant = (cause: unknown): never =>
     handleDuplicate(cause, () => {
         throw new Error(SchemaError.VariantAlreadyExists);
     });
 
-export async function getVariants(session: ClientSession): Promise<readonly Variant[]> {
-    const matchGroup = { $eq: ['$group', '$$group'] };
+export async function getVariants(session: ClientSession, includeIds = false): Promise<readonly Variant[]> {
+    const matchGroup = { $eq: ['$groupId', '$$groupId'] };
     const combineUpdatesYears = {
         input: { $ifNull: ['$updates.years', []] },
         initialValue: [],
@@ -20,7 +23,7 @@ export async function getVariants(session: ClientSession): Promise<readonly Vari
         $reduce: {
             input: { $concatArrays: [{ $ifNull: ['$years', []] }, { $reduce: combineUpdatesYears }] },
             initialValue: false,
-            in: { $or: ['$$value', { $in: ['$$variant', { $ifNull: ['$$this.amounts.variant', []] }] }] },
+            in: { $or: ['$$value', { $in: ['$$variantId', { $ifNull: ['$$this.amounts.variantId', []] }] }] },
         },
     };
     return (await db())
@@ -31,9 +34,14 @@ export async function getVariants(session: ClientSession): Promise<readonly Vari
                 {
                     $lookup: {
                         from: 'groups',
-                        let: { group: '$group' },
+                        let: { groupId: '$groupId' },
                         pipeline: [
-                            { $match: { $expr: { $eq: ['$group', '$$group'] }, archivedAt: { $exists: false } } },
+                            {
+                                $match: {
+                                    $expr: { $eq: [{ $toString: '$_id' }, '$$groupId'] },
+                                    archivedAt: { $exists: false },
+                                },
+                            },
                         ],
                         as: 'activeGroup',
                     },
@@ -42,13 +50,19 @@ export async function getVariants(session: ClientSession): Promise<readonly Vari
                 {
                     $lookup: {
                         from: 'products',
-                        let: { group: '$group', variant: '$variant' },
+                        let: { groupId: '$groupId', variantId: { $toString: '$_id' } },
                         pipeline: [{ $match: { $expr: { $and: [matchGroup, matchVariant] } } }],
                         as: 'used',
                     },
                 },
-                { $addFields: { used: { $gt: [{ $size: '$used' }, 0] } } },
-                { $project: { _id: 0, activeGroup: 0 } },
+                {
+                    $addFields: {
+                        group: { $arrayElemAt: ['$activeGroup.group', 0] },
+                        used: { $gt: [{ $size: '$used' }, 0] },
+                        ...(includeIds && { id: { $toString: '$_id' } }),
+                    },
+                },
+                { $project: { _id: 0, activeGroup: 0, ...(!includeIds && { groupId: 0 }) } },
                 { $sort: { group: 1, order: 1 } },
             ],
             { session }
@@ -56,24 +70,52 @@ export async function getVariants(session: ClientSession): Promise<readonly Vari
         .toArray();
 }
 
-export const getVariant = async (
+export async function getVariant(
     group: string,
     variant: string,
-    session: ClientSession
-): Promise<Readonly<Variant> | null> =>
-    (await db())
-        .collection<Variant>('variants')
-        .findOne({ group, variant, archivedAt: { $exists: false } }, { projection: { _id: 0 }, session });
+    session: ClientSession,
+    id?: string,
+    expectedGroupId?: string
+): Promise<Readonly<Variant> | null> {
+    const groupId = await findGroupId(group, session, false, expectedGroupId);
+    if (!groupId) {
+        return null;
+    }
+    const found = await (
+        await db()
+    )
+        .collection<StoredVariant>('variants')
+        .findOne<Omit<Variant, 'group'> & { _id?: ObjectId }>(
+            { groupId, ...(id ? { _id: new ObjectId(id) } : { variant }), archivedAt: { $exists: false } },
+            { projection: { ...(!expectedGroupId && { _id: 0 }), groupId: 0 }, session }
+        );
+    if (!found) {
+        return null;
+    }
+    const { _id, ...result } = found;
+    return { ...result, group, ...(_id && { id: _id.toString() }) };
+}
 
 export async function updateVariant(
-    { group, variant, ...update }: UpdateVariant,
+    { group, variant, id, groupId: expectedGroupId, ...update }: UpdateVariant,
     session: ClientSession
 ): Promise<boolean> {
     if (!group || !variant) {
         return false;
     }
-    const col = (await db()).collection<Variant>('variants');
-    const current = await col.findOne({ group, variant }, { projection: { _id: 0 }, session });
+    await lockCatalogReferences(session);
+    const groupId = await findGroupId(group, session, false, expectedGroupId);
+    if (!groupId) {
+        return false;
+    }
+    const col = (await db()).collection<StoredVariant>('variants');
+    const current = await col.findOne(
+        { groupId, ...(id ? { _id: new ObjectId(id), archivedAt: { $exists: false } } : { variant }) },
+        { session }
+    );
+    if (id && !current) {
+        return false;
+    }
     const $set: Partial<Variant> = {};
     const $unset: Partial<Record<keyof Variant, 1>> = { archivedAt: 1 };
     if (update.order !== undefined) {
@@ -93,27 +135,43 @@ export async function updateVariant(
         $set.units = update.units;
     }
     if (current) {
-        return col.updateOne({ group, variant }, { $set, $unset }, { session }).then(hasEffect);
+        return col.updateOne({ _id: current._id }, { $set, $unset }, { session }).then(hasEffect);
     }
     const next = await col
-        .aggregate([{ $match: { group } }, { $group: { _id: null, order: { $max: '$order' } } }], { session })
+        .aggregate([{ $match: { groupId } }, { $group: { _id: null, order: { $max: '$order' } } }], { session })
         .next();
     return col
-        .insertOne({ group, variant, order: next ? next.order + 1 : 0, ...$set }, { session })
+        .insertOne({ groupId, variant, order: next ? next.order + 1 : 0, ...$set }, { session })
         .then(hasEffect)
         .catch(rejectDuplicateVariant);
 }
 
 export async function renameVariant(
-    { group, variant, targetVariant: newVariant, order, suffix, count, units }: RenameVariant,
+    {
+        group,
+        variant,
+        id,
+        groupId: expectedGroupId,
+        targetVariant: newVariant,
+        order,
+        suffix,
+        count,
+        units,
+    }: RenameVariant,
     session: ClientSession
 ): Promise<boolean> {
     if (!group || !variant || !newVariant || variant === newVariant) {
         return false;
     }
 
-    const col = (await db()).collection<Variant>('variants');
-    const current = await col.findOne({ group, variant, archivedAt: { $exists: false } }, { session });
+    const groupId = await findGroupId(group, session, false, expectedGroupId);
+    const col = (await db()).collection<StoredVariant>('variants');
+    const current = groupId
+        ? await col.findOne(
+              { groupId, ...(id ? { _id: new ObjectId(id) } : { variant }), archivedAt: { $exists: false } },
+              { session }
+          )
+        : null;
     if (!current) {
         throw new Error(SchemaError.NotFound);
     }
@@ -136,39 +194,48 @@ export async function renameVariant(
         $set.units = units;
     }
     return col
-        .updateOne({ group, variant }, { $set, $unset }, { session })
+        .updateOne({ _id: current._id }, { $set, $unset }, { session })
         .then(hasEffect)
         .catch(rejectDuplicateVariant);
 }
 
-export const renameVariantsGroup = async (group: string, newGroup: string, session: ClientSession): Promise<boolean> =>
-    group && newGroup && group !== newGroup
-        ? (await db())
-              .collection('variants')
-              .updateMany({ group }, { $set: { group: newGroup } }, { session })
-              .then(hasEffect)
-              .catch(rejectDuplicateVariant)
-        : false;
-
 export async function copyVariant(
-    { group, variant, targetGroup, targetVariant, order, suffix, count, units }: CopyVariant,
+    {
+        group,
+        variant,
+        id,
+        groupId: expectedGroupId,
+        targetGroup,
+        targetGroupId: expectedTargetGroupId,
+        targetVariant,
+        order,
+        suffix,
+        count,
+        units,
+    }: CopyVariant,
     session: ClientSession
 ): Promise<boolean> {
-    if (!group || !variant || !targetGroup || group === targetGroup) {
+    if (!group || !variant || !targetGroup || (!expectedGroupId && !expectedTargetGroupId && group === targetGroup)) {
         return false;
     }
-    const col = (await db()).collection('variants');
-    const found = await col.findOne<Variant>(
-        { group, variant },
-        { projection: { _id: 0, group: 0, variant: 0 }, session }
+    await lockCatalogReferences(session);
+    const groupId = await findGroupId(group, session, false, expectedGroupId);
+    const targetGroupId = await findGroupId(targetGroup, session, false, expectedTargetGroupId);
+    if (!groupId || !targetGroupId || groupId === targetGroupId) {
+        return false;
+    }
+    const col = (await db()).collection<StoredVariant>('variants');
+    const found = await col.findOne<StoredVariant>(
+        { groupId, ...(id ? { _id: new ObjectId(id) } : { variant }), archivedAt: { $exists: false } },
+        { projection: { _id: 0 }, session }
     );
     if (!found) {
         return false;
     }
-    const copied: Variant = {
+    const copied: StoredVariant = {
         ...found,
-        group: targetGroup,
-        variant: targetVariant ?? variant,
+        groupId: targetGroupId,
+        variant: targetVariant ?? found.variant,
         order: order ?? found.order,
     };
     if (suffix) {
@@ -189,16 +256,26 @@ export async function copyVariants(
     group: string,
     newGroup: string,
     variants: readonly string[],
-    session: ClientSession
+    session: ClientSession,
+    expected?: { groupId: string; targetGroupId: string }
 ): Promise<boolean> {
-    if (!group || !newGroup || group === newGroup || !variants.length) {
+    if (!group || !newGroup || (!expected && group === newGroup) || !variants.length) {
         return false;
     }
 
-    const col = (await db()).collection('variants');
+    await lockCatalogReferences(session);
+    const groupId = await findGroupId(group, session, false, expected?.groupId);
+    const targetGroupId = await findGroupId(newGroup, session, false, expected?.targetGroupId);
+    if (!groupId || !targetGroupId || groupId === targetGroupId) {
+        return false;
+    }
+    const col = (await db()).collection<StoredVariant>('variants');
     const existingVariants = (
         await col
-            .find({ group: newGroup, variant: { $in: variants } }, { projection: { _id: 0, variant: 1 }, session })
+            .find(
+                { groupId: targetGroupId, variant: { $in: variants } },
+                { projection: { _id: 0, variant: 1 }, session }
+            )
             .toArray()
     ).map((v) => v.variant);
 
@@ -208,7 +285,7 @@ export async function copyVariants(
     }
 
     const copyingVariants = await col
-        .find({ group, variant: { $in: missingVariants } }, { projection: { _id: 0 }, session })
+        .find({ groupId, variant: { $in: missingVariants } }, { projection: { _id: 0 }, session })
         .toArray();
     if (!copyingVariants.length) {
         return false;
@@ -216,33 +293,40 @@ export async function copyVariants(
 
     return col
         .insertMany(
-            copyingVariants.map((v) => ({ ...v, group: newGroup })),
+            copyingVariants.map((v) => ({ ...v, groupId: targetGroupId })),
             { session }
         )
         .then(hasEffect)
         .catch(rejectDuplicateVariant);
 }
 
-export const deleteVariant = async (group: string, variant: string, session: ClientSession): Promise<boolean> =>
-    group && variant
-        ? (await db())
-              .collection('variants')
-              .updateOne(
-                  { group, variant, archivedAt: { $exists: false } },
-                  { $set: { archivedAt: Date.now() } },
-                  { session }
-              )
-              .then(hasEffect)
-        : false;
-
-export const deleteVariantsGroup = async (_group: string, _session: ClientSession): Promise<boolean> =>
-    // The archived parent category hides its variants without altering their own state.
-    false;
+export async function deleteVariant(
+    group: string,
+    variant: string,
+    session: ClientSession,
+    id?: string,
+    expectedGroupId?: string
+): Promise<boolean> {
+    const groupId = group && variant ? await findGroupId(group, session, false, expectedGroupId) : undefined;
+    if (!groupId) {
+        return false;
+    }
+    return (await db())
+        .collection<StoredVariant>('variants')
+        .updateOne(
+            { groupId, ...(id ? { _id: new ObjectId(id) } : { variant }), archivedAt: { $exists: false } },
+            { $set: { archivedAt: Date.now() } },
+            { session }
+        )
+        .then(hasEffect);
+}
 
 export async function reorderVariants(
     group: string,
     update: Readonly<Record<string, number>> | undefined,
-    session: ClientSession
+    session: ClientSession,
+    expectedGroupId?: string,
+    byId = false
 ): Promise<boolean> {
     if (!group || !update) {
         return false;
@@ -251,11 +335,21 @@ export async function reorderVariants(
     if (!entries.length) {
         return false;
     }
-    const col = (await db()).collection('variants');
+    const groupId = await findGroupId(group, session, false, expectedGroupId);
+    if (!groupId) {
+        return false;
+    }
+    const col = (await db()).collection<StoredVariant>('variants');
     return col
         .bulkWrite(
             entries.map(([variant, order]) => ({
-                updateOne: { filter: { group, variant }, update: { $set: { order } } },
+                updateOne: {
+                    filter: {
+                        groupId,
+                        ...(byId ? { _id: new ObjectId(variant), archivedAt: { $exists: false } } : { variant }),
+                    },
+                    update: { $set: { order } },
+                },
             })),
             { session }
         )

@@ -5,6 +5,7 @@ import { MockTheme } from '@tests/MockTheme';
 import React from 'react';
 
 import { useTransferAmounts } from '~/features/products/hooks/useTransferAmounts';
+import { SchemaError } from '~/schema';
 import { useGroups } from '~/store/groups';
 import { useProducts } from '~/store/products';
 import { MoveVariantsBox } from './MoveVariantsBox';
@@ -40,7 +41,7 @@ describe('<MoveVariantsBox>', () => {
 
     afterEach(() => vi.clearAllMocks());
 
-    const renderBox = () =>
+    const renderBox = (stockChanged = false) =>
         render(
             <MockTheme>
                 <MoveVariantsBox
@@ -48,6 +49,7 @@ describe('<MoveVariantsBox>', () => {
                     name="Pradinis"
                     year={24}
                     amounts={amounts}
+                    stockChanged={stockChanged}
                     onCancel={onCancel}
                     onMoved={onMoved}
                 />
@@ -85,6 +87,40 @@ describe('<MoveVariantsBox>', () => {
         expect(onMoved).toHaveBeenCalledExactlyOnceWith();
     });
 
+    it('keeps the selected destination through a rename and recreation under its old name', async () => {
+        const source = { group: 'Šaltinis', name: 'Pradinis', id: '000000000000000000000001' };
+        const original = { group: 'Šaltinis', name: 'Tikslas', id: '000000000000000000000002' };
+        vi.mocked(useProducts).mockReturnValue([source, original]);
+        const dialog = () => (
+            <MockTheme>
+                <MoveVariantsBox
+                    group={source.group}
+                    name={source.name}
+                    productId={source.id}
+                    year={24}
+                    amounts={amounts}
+                    onCancel={onCancel}
+                    onMoved={onMoved}
+                />
+            </MockTheme>
+        );
+        const { rerender } = render(dialog());
+        await user.click(screen.getByRole('combobox', { name: 'Move to' }));
+        await user.click(screen.getByText(original.name));
+
+        vi.mocked(useProducts).mockReturnValue([
+            source,
+            { ...original, name: 'Pervadintas' },
+            { ...original, id: '000000000000000000000003' },
+        ]);
+        rerender(dialog());
+        await user.click(screen.getByRole('button', { name: 'Move' }));
+
+        expect(transfer).toHaveBeenCalledWith(
+            expect.objectContaining({ productId: source.id, targetProductId: original.id, targetName: 'Pervadintas' })
+        );
+    });
+
     it('warns when moving to another group and supports creating the destination', async () => {
         renderBox();
         await user.click(screen.getByRole('combobox', { name: 'Move to' }));
@@ -111,6 +147,28 @@ describe('<MoveVariantsBox>', () => {
         await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
         expect(onCancel).toHaveBeenCalledExactlyOnceWith();
+        expect(transfer).not.toHaveBeenCalled();
+    });
+
+    it('retains the selected destination and explains a concurrent transfer conflict', async () => {
+        transfer.mockRejectedValueOnce(new Error(SchemaError.ConcurrentEdit));
+        renderBox();
+        await user.click(screen.getByRole('combobox', { name: 'Move to' }));
+        await user.click(screen.getByText('Tikslas'));
+        await user.click(screen.getByRole('button', { name: 'Move' }));
+
+        expect(screen.getByRole('combobox', { name: 'Move to' })).toHaveValue('Tikslas');
+        expect(screen.getByRole('alert')).toHaveTextContent(SchemaError.ConcurrentEdit);
+        expect(onMoved).not.toHaveBeenCalled();
+    });
+
+    it('does not submit a selection whose stock is no longer available', async () => {
+        renderBox(true);
+        await user.click(screen.getByRole('combobox', { name: 'Move to' }));
+        await user.click(screen.getByText('Tikslas'));
+
+        expect(screen.getByRole('alert')).toHaveTextContent('Cancel and select the variants again');
+        expect(screen.getByRole('button', { name: 'Move' })).toBeDisabled();
         expect(transfer).not.toHaveBeenCalled();
     });
 });

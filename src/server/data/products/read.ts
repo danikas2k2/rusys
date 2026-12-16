@@ -1,6 +1,7 @@
 import type { ClientSession, Filter } from 'mongodb';
 
 import type { Product, Summary } from '~/schema';
+import { productDisplayStages, productFilter, storedProducts, type StoredProduct } from '~/server/data/productStorage';
 import { summarizeCatalogProduct } from '~/server/data/summary';
 import { getYears } from '~/server/data/years';
 import { db } from '~/server/db';
@@ -9,25 +10,21 @@ import { withSpan } from '~/server/tracing';
 export async function getProducts(years: readonly number[], session: ClientSession): Promise<Product[]> {
     return withSpan('products.read', async () => {
         const database = await db();
-        const col = database.collection<Product>('products');
+        const col = database.collection<StoredProduct>('products');
         // A category archive is inherited by its products.  We deliberately keep the product
         // document itself intact: historical summary queries read it independently of this list.
         const archivedGroups = await withSpan('db.groups.find', () =>
             database
                 .collection('groups')
-                .find({ archivedAt: { $exists: true } }, { projection: { _id: 0, group: 1 }, session })
+                .find({ archivedAt: { $exists: true } }, { projection: { _id: 1 }, session })
                 .toArray()
         );
-        const match: Filter<Product> = {
+        const match: Filter<StoredProduct> = {
             archivedAt: { $exists: false },
-            group: { $nin: archivedGroups.map(({ group }) => group) },
+            groupId: { $nin: archivedGroups.map(({ _id }) => _id.toString()) },
             ...(years.length
                 ? {
-                      $or: [
-                          { years: { $exists: false } },
-                          { years: { $size: 0 } },
-                          { 'years.year': { $in: years } } as Filter<Product>,
-                      ],
+                      $or: [{ years: { $exists: false } }, { years: { $size: 0 } }, { 'years.year': { $in: years } }],
                   }
                 : {}),
         };
@@ -36,9 +33,13 @@ export async function getProducts(years: readonly number[], session: ClientSessi
                 .aggregate<Product>(
                     [
                         { $match: match },
+                        ...productDisplayStages(true),
                         {
                             $project: {
                                 _id: 0,
+                                id: { $toString: '$_id' },
+                                groupId: 1,
+                                parentId: 1,
                                 group: 1,
                                 name: 1,
                                 parent: 1,
@@ -101,7 +102,8 @@ export async function getProductVariants(
         if (!group || !name) {
             return undefined;
         }
-        const col = (await db()).collection('products');
+        const col = await storedProducts();
+        const filter = await productFilter(group, name, session);
         const concatVariants = {
             $concatArrays: [
                 '$$value',
@@ -125,7 +127,8 @@ export async function getProductVariants(
                         variants?: string[];
                     }>(
                         [
-                            { $match: { group, name } },
+                            { $match: filter },
+                            ...productDisplayStages(),
                             {
                                 $project: {
                                     allVariants: { $setUnion: [collectCurrentVariants, collectUpdatesVariants] },

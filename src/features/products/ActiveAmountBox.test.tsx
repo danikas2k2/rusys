@@ -6,12 +6,13 @@ import React from 'react';
 
 import { ActiveAmountBox } from '~/features/products/ActiveAmountBox';
 import { useDeleteProduct } from '~/features/products/hooks/useDeleteProduct';
+import { useGroups } from '~/store/groups';
 import { useProducts } from '~/store/products';
 
 vi.mock(import('~/features/products/AmountBox'), (): any => ({
-    AmountBox: ({ opened, photo, title, onClose, onAfterClose, onEdit, trapFocus }: any) =>
+    AmountBox: ({ opened, annual, photo, title, onClose, onAfterClose, onEdit, trapFocus }: any) =>
         opened ? (
-            <dialog open aria-label="Value box" data-photo={photo} data-trap-focus={trapFocus}>
+            <dialog open aria-label="Value box" data-annual={annual} data-photo={photo} data-trap-focus={trapFocus}>
                 {title}
                 <button type="button" onClick={() => onClose()}>
                     Close
@@ -26,7 +27,7 @@ vi.mock(import('~/features/products/AmountBox'), (): any => ({
         ) : null,
 }));
 vi.mock(import('~/features/products/ProductBox'), (): any => ({
-    ProductBox: ({ opened, group, name, parent, image, expiryToleranceDays, onClose, onDelete, trapFocus }: any) =>
+    ProductBox: ({ opened, id, group, name, parent, image, expiryToleranceDays, onClose, onDelete, trapFocus }: any) =>
         opened ? (
             <dialog
                 open
@@ -41,7 +42,7 @@ vi.mock(import('~/features/products/ProductBox'), (): any => ({
                 <button type="button" onClick={() => onClose()}>
                     Cancel edit
                 </button>
-                <button type="button" onClick={() => onClose('Uogienės', 'Serbentai')}>
+                <button type="button" onClick={() => onClose('Uogienės', 'Serbentai', id)}>
                     Save renamed
                 </button>
                 <button type="button" onClick={() => onClose(group, name)}>
@@ -71,6 +72,7 @@ describe('<ActiveAmountBox>', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.mocked(useProducts).mockReturnValue([]);
+        vi.mocked(useGroups).mockReturnValue([]);
     });
 
     it('renders closed when no active content', () => {
@@ -228,6 +230,55 @@ describe('<ActiveAmountBox>', () => {
                 action: 'values',
                 data: { ...data, group: 'Uogienės', name: 'Serbentai' },
             });
+        });
+
+        it('edits the open product by ID even after another product takes its old name', async () => {
+            const productId = '000000000000000000000001';
+            const groupId = '000000000000000000000002';
+            const selected = { ...data, productId };
+            vi.mocked(useProducts).mockReturnValue([
+                { group: data.group, name: data.name, id: '000000000000000000000003' },
+                { group: 'Moved', name: 'Renamed', id: productId, groupId },
+            ]);
+            vi.mocked(useGroups).mockReturnValue([{ id: groupId, group: 'Moved', order: 0, annual: true }]);
+
+            render(
+                <MockThemeActive active={{ action: 'values', data: selected }} setActive={mockSetActive}>
+                    <ActiveAmountBox />
+                </MockThemeActive>
+            );
+
+            expect(screen.getByRole('dialog', { name: 'Value box' })).toHaveAttribute('data-annual', 'true');
+
+            await user.click(screen.getByRole('button', { name: 'Edit' }));
+
+            expect(screen.getByRole('dialog', { name: 'Product box' })).toHaveAttribute('data-name', 'Renamed');
+
+            await user.click(screen.getByRole('button', { name: 'Save renamed' }));
+
+            expect(mockSetActive).toHaveBeenCalledWith({
+                action: 'values',
+                data: { ...selected, group: 'Uogienės', name: 'Serbentai' },
+            });
+        });
+
+        it('does not open the editor for a replacement after the selected product is archived', async () => {
+            vi.mocked(useProducts).mockReturnValue([
+                { group: data.group, name: data.name, id: '000000000000000000000002' },
+            ]);
+
+            render(
+                <MockThemeActive
+                    active={{ action: 'values', data: { ...data, productId: '000000000000000000000001' } }}
+                    setActive={mockSetActive}
+                >
+                    <ActiveAmountBox />
+                </MockThemeActive>
+            );
+
+            await user.click(screen.getByRole('button', { name: 'Edit' }));
+
+            expect(screen.queryByRole('dialog', { name: 'Product box' })).not.toBeInTheDocument();
         });
 
         it('renders refreshed product name and images from the products list', async () => {

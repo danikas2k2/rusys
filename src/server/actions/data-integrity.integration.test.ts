@@ -5,21 +5,27 @@ import path from 'node:path';
 import { createScenarioData, currentYear } from '@tests/fixtures/data';
 
 import JSZip from 'jszip';
-import type { Db } from 'mongodb';
+import type { Db, WithId } from 'mongodb';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
 import { GET as readCatalogReadiness } from '~/app/api/health/ready/route';
 import { SchemaError, type Product, type Variant } from '~/schema';
 import { exportArchive, importArchive } from '~/server/actions/archive';
+import { editProductAction } from '~/server/actions/editProduct';
 import { renameGroupAction, updateGroupAction } from '~/server/actions/groups';
 import {
+    addProductAction,
+    applyReviewAction,
     getProductHistory,
     getProductsAction,
     moveConsumedToRecycledAction,
+    moveProductAction,
     redoProductAction,
     setAmountsAction,
     setAmountsBatchAction,
+    setProductImageAction,
     setProductRemovingAction,
+    setVariantImageAction,
     transferAmountsAction,
     undoProductAction,
 } from '~/server/actions/products';
@@ -32,15 +38,17 @@ import {
     reorderVariantsAction,
     updateVariantAction,
 } from '~/server/actions/variants';
+import { convertLegacyCatalog, migrateCatalog } from '~/server/catalogMigration';
 import { importEverything } from '~/server/data/import';
-import { $clients, $dbs, db } from '~/server/db';
+import { productDisplayStages, type StoredProduct } from '~/server/data/productStorage';
+import { $clients, $dbs, db, getClient } from '~/server/db';
 
 vi.mock(import('~/server/auth/session'), () => ({
     requireSession: async () => ({ email: 'integration@example.test' }),
 }));
 
 const { imageDirectory } = vi.hoisted(() => ({ imageDirectory: { path: '' } }));
-vi.mock(import('~/server/data/images'), async (original) => ({
+vi.mock(import('~/server/data/imagePaths'), async (original) => ({
     ...(await original()),
     get IMAGES_DIR() {
         return imageDirectory.path;
@@ -66,26 +74,18 @@ describe('catalog integrity with MongoDB', () => {
         uri = mongo.getUri();
         vi.stubEnv('DB', uri);
         vi.stubEnv('DB_NAME', dbName);
+        await migrateCatalog((await getClient(uri)).db(dbName));
         database = await db();
         imageDirectory.path = await mkdtemp(path.join(tmpdir(), 'rusys-import-test-'));
     }, 120_000);
 
     beforeEach(async () => {
-        const { groups, variants, products } = createScenarioData('annual');
-        await Promise.all([
-            database
-                .collection('groups')
-                .deleteMany({})
-                .then(() => database.collection('groups').insertMany(groups)),
-            database
-                .collection('variants')
-                .deleteMany({})
-                .then(() => database.collection('variants').insertMany(variants)),
-            database
-                .collection('products')
-                .deleteMany({})
-                .then(() => database.collection('products').insertMany(products)),
-        ]);
+        const migrated = convertLegacyCatalog(createScenarioData('annual'));
+        for (const [collectionName, records] of Object.entries(migrated)) {
+            const collection = database.collection(collectionName);
+            await collection.deleteMany({});
+            await collection.insertMany(records);
+        }
     });
 
     afterAll(async () => {
@@ -104,12 +104,100 @@ describe('catalog integrity with MongoDB', () => {
         }
     });
 
+    it('rejects a stale product editor snapshot and commits a rebased rename with its settings', async () => {
+        const expected = { parent: '', expiryToleranceDays: 0, image: '' };
+        const products = productCollection();
+        const original = await products.findOne(await productKey(source));
+        await products.updateOne(await productKey(source), { $set: { expiryToleranceDays: 14 } });
+        const target = { ...source, name: 'Miško avietės', parent: '', expiryToleranceDays: 14 };
+
+        await expect(editProductAction({ source, target, expected })).resolves.toStrictEqual({ conflict: true });
+        await expect(products.findOne(await productKey(source))).resolves.toMatchObject({ expiryToleranceDays: 14 });
+        await expect(products.findOne(await productKey(target))).resolves.toBeNull();
+
+        await expect(
+            editProductAction({
+                source,
+                target: { ...target, expiryToleranceDays: 21 },
+                expected: { ...expected, expiryToleranceDays: 14 },
+            })
+        ).resolves.toBeUndefined();
+        await expect(products.findOne(await productKey(source))).resolves.toBeNull();
+        await expect(products.findOne(await productKey(target))).resolves.toMatchObject({
+            _id: original?._id,
+            groupId: original?.groupId,
+            expiryToleranceDays: 21,
+        });
+    });
+
+    it('rolls back a rename when another setting in the save is invalid', async () => {
+        const expected = { parent: '', expiryToleranceDays: 0, image: '' };
+        const target = {
+            ...source,
+            name: 'Neišsaugotas pavadinimas',
+            parent: 'Nėra tokio produkto',
+            expiryToleranceDays: 14,
+        };
+
+        await expect(editProductAction({ source, target, expected })).rejects.toThrow(SchemaError.RequestFailed);
+
+        const products = productCollection();
+
+        await expect(readProduct(source)).resolves.toMatchObject(source);
+        await expect(products.findOne(await productKey(target))).resolves.toBeNull();
+    });
+
+    it('serializes concurrent parent changes that would otherwise create a cycle', async () => {
+        const products = productCollection();
+        const sibling = { group: source.group, name: 'Miško avietės' };
+        await products.insertOne(await productKey(sibling));
+        const expected = { parent: '', expiryToleranceDays: 0, image: '' };
+
+        const results = await Promise.allSettled([
+            editProductAction({ source, expected, target: { ...source, ...expected, parent: sibling.name } }),
+            editProductAction({ source: sibling, expected, target: { ...sibling, ...expected, parent: source.name } }),
+        ]);
+
+        expect(results.filter((result) => result.status === 'fulfilled' && result.value === undefined)).toHaveLength(1);
+
+        const hierarchy = await products
+            .find({ groupId: await groupId(source.group), name: { $in: [source.name, sibling.name] } })
+            .toArray();
+
+        const children = hierarchy.filter(({ parentId }) => parentId);
+
+        expect(children).toHaveLength(1);
+        expect(children[0].parentId).toBe(hierarchy.find(({ _id }) => !_id.equals(children[0]._id))?._id.toHexString());
+    });
+
     function productCollection() {
-        return database.collection<Product>('products');
+        return database.collection<StoredProduct>('products');
     }
 
     function variantCollection() {
-        return database.collection<Variant>('variants');
+        return database.collection<Omit<Variant, 'group'> & { groupId: string }>('variants');
+    }
+
+    async function groupId(group: string) {
+        return (await database.collection('groups').findOne({ group }))!._id.toHexString();
+    }
+
+    async function productKey({ group, name }: { group: string; name: string }) {
+        return { groupId: await groupId(group), name };
+    }
+
+    async function variantKey({ group, variant }: { group: string; variant: string }) {
+        return { groupId: await groupId(group), variant };
+    }
+
+    async function readProduct(identity: { group: string; name: string }) {
+        return productCollection()
+            .aggregate<WithId<Product>>([{ $match: await productKey(identity) }, ...productDisplayStages()])
+            .next();
+    }
+
+    async function variantId(group: string, label: string) {
+        return (await variantCollection().findOne(await variantKey({ group, variant: label })))!._id.toHexString();
     }
 
     function consumptionPeriod(time: number) {
@@ -146,8 +234,8 @@ describe('catalog integrity with MongoDB', () => {
         async ({ targetGroup, targetName, original }) => {
             await transferAmountsAction({ ...stock, targetGroup, targetName, amounts: [{ variant: jar, amount: 3 }] });
 
-            const from = await productCollection().findOne(source);
-            const to = await productCollection().findOne({ group: targetGroup, name: targetName });
+            const from = await readProduct(source);
+            const to = await readProduct({ group: targetGroup, name: targetName });
 
             expect(from?.years).toStrictEqual([{ year: currentYear - 1, amounts: [{ variant: jar, amount: 2 }] }]);
 
@@ -157,11 +245,15 @@ describe('catalog integrity with MongoDB', () => {
 
             expect(targetAmounts).toStrictEqual(expect.arrayContaining([...original, { variant: jar, amount: 3 }]));
             expect(targetAmounts).toHaveLength(original.length + 1);
-            await expect(variantCollection().findOne({ group: targetGroup, variant: jar })).resolves.toMatchObject({
+            await expect(
+                variantCollection().findOne(await variantKey({ group: targetGroup, variant: jar }))
+            ).resolves.toMatchObject({
                 count: 1,
                 units: 'vnt',
             });
-            await expect(variantCollection().countDocuments({ group: source.group, variant: jar })).resolves.toBe(1);
+            await expect(
+                variantCollection().countDocuments(await variantKey({ group: source.group, variant: jar }))
+            ).resolves.toBe(1);
         }
     );
 
@@ -186,13 +278,12 @@ describe('catalog integrity with MongoDB', () => {
             ],
         },
     ])('records the actual stock changes when $title', async ({ requested, applied }) => {
-        const products = productCollection();
-        const original = await products.findOne(source);
+        const original = await readProduct(source);
         const remainingYears = original?.years?.filter(({ year }) => year !== stock.year);
 
         await setAmountsAction({ ...stock, amounts: requested });
 
-        const saved = await products.findOne(source);
+        const saved = await readProduct(source);
 
         expect(saved?.years).toStrictEqual(remainingYears);
         expect(saved?.updates).toHaveLength(1);
@@ -200,7 +291,7 @@ describe('catalog integrity with MongoDB', () => {
 
         await undoProductAction(stock);
 
-        const undone = await products.findOne(source);
+        const undone = await readProduct(source);
 
         expect(undone?.years).toStrictEqual(original?.years);
         expect(undone?.updates).toStrictEqual([]);
@@ -208,21 +299,22 @@ describe('catalog integrity with MongoDB', () => {
 
         await redoProductAction(stock);
 
-        await expect(products.findOne(source)).resolves.toStrictEqual(saved);
+        await expect(readProduct(source)).resolves.toStrictEqual(saved);
     });
 
     it.each([0, Date.UTC(2027, 0, 1)])('consumes duplicate rows for expiry %s as one batch', async (expiresAt) => {
         const products = productCollection();
         const otherBatch = { variant: jar, amount: 4, expiresAt: expiresAt + 1000 };
-        await products.updateOne(source, {
+        const jarId = await variantId(source.group, jar);
+        await products.updateOne(await productKey(source), {
             $set: {
                 years: [
                     {
                         year: stock.year,
                         amounts: [
-                            { variant: jar, amount: 1, expiresAt },
-                            { variant: jar, amount: 2, expiresAt },
-                            otherBatch,
+                            { variantId: jarId, amount: 1, expiresAt },
+                            { variantId: jarId, amount: 2, expiresAt },
+                            { variantId: jarId, amount: otherBatch.amount, expiresAt: otherBatch.expiresAt },
                         ],
                     },
                 ],
@@ -231,7 +323,7 @@ describe('catalog integrity with MongoDB', () => {
 
         await setAmountsAction({ ...stock, amounts: [{ variant: jar, amount: -5, expiresAt }] });
 
-        const saved = await products.findOne(source);
+        const saved = await readProduct(source);
 
         expect(saved?.years).toStrictEqual([{ year: stock.year, amounts: [otherBatch] }]);
         expect(saved?.updates?.[0].years).toStrictEqual([
@@ -240,7 +332,7 @@ describe('catalog integrity with MongoDB', () => {
 
         await undoProductAction(stock);
 
-        const undone = await products.findOne(source);
+        const undone = await readProduct(source);
 
         expect(undone?.years).toStrictEqual([
             { year: stock.year, amounts: [otherBatch, { variant: jar, amount: 3, expiresAt }] },
@@ -248,7 +340,7 @@ describe('catalog integrity with MongoDB', () => {
 
         await redoProductAction(stock);
 
-        await expect(products.findOne(source)).resolves.toStrictEqual(saved);
+        await expect(readProduct(source)).resolves.toStrictEqual(saved);
     });
 
     it('keeps the stock and history intact when there is nothing to remove from a batch', async () => {
@@ -315,9 +407,11 @@ describe('catalog integrity with MongoDB', () => {
             ],
         },
     ])('$title', async ({ changes, balance, summary }) => {
-        await productCollection().updateOne(source, { $push: { 'years.1.amounts': { variant: largeJar, amount: 4 } } });
+        await productCollection().updateOne(await productKey(source), {
+            $push: { 'years.1.amounts': { variantId: await variantId(source.group, largeJar), amount: 4 } },
+        });
         await setAmountsAction({ ...stock, amounts: changes });
-        const saved = await productCollection().findOne(source);
+        const saved = await readProduct(source);
         const update = saved?.updates?.[0];
 
         expect(saved?.years?.find(({ year }) => year === currentYear)?.amounts).toStrictEqual([
@@ -326,9 +420,11 @@ describe('catalog integrity with MongoDB', () => {
         ]);
         expect(saved?.updates).toHaveLength(1);
         expect(update?.years[0]?.amounts).toStrictEqual(changes);
-        await expect(readProductSummary({ ...source, year: consumptionPeriod(update!.time) })).resolves.toStrictEqual(
-            summary
-        );
+
+        const totals = await readProductSummary({ ...source, year: consumptionPeriod(update!.time) });
+        const byVariant = (a: { variant: string }, b: { variant: string }) => a.variant.localeCompare(b.variant);
+
+        expect(totals.toSorted(byVariant)).toStrictEqual(summary.toSorted(byVariant));
     });
 
     it('reclassifies part of a consumed entry without changing the remaining stock', async () => {
@@ -339,7 +435,7 @@ describe('catalog integrity with MongoDB', () => {
         expect(consumed.sessionId).toStrictEqual(expect.any(String));
 
         await moveConsumedToRecycledAction({ ...stock, variant: jar, amount: 1, sourceSessionId: consumed.sessionId! });
-        const saved = await productCollection().findOne(source);
+        const saved = await readProduct(source);
         const period = { ...source, year: consumptionPeriod(consumed.time) };
 
         expect(saved?.updates).toHaveLength(2);
@@ -363,18 +459,20 @@ describe('catalog integrity with MongoDB', () => {
         );
     });
 
-    it('renames a category and its product and variant references', async () => {
+    it('renames a category while keeping product and variant references intact', async () => {
         const targetGroup = 'Uogų uogienės';
+        const original = await database.collection('groups').findOne({ group: source.group });
+        const references = (await catalog()).slice(1);
         await renameGroupAction({ group: source.group, targetGroup });
 
-        for (const [collection, count] of [
-            ['groups', 1],
-            ['products', 2],
-            ['variants', 2],
-        ] as const) {
-            await expect(database.collection(collection).countDocuments({ group: source.group })).resolves.toBe(0);
-            await expect(database.collection(collection).countDocuments({ group: targetGroup })).resolves.toBe(count);
-        }
+        await expect(database.collection('groups').findOne({ group: targetGroup })).resolves.toMatchObject({
+            _id: original?._id,
+        });
+        expect((await catalog()).slice(1)).toStrictEqual(references);
+        await expect(readProduct({ group: targetGroup, name: source.name })).resolves.toMatchObject({
+            group: targetGroup,
+            name: source.name,
+        });
     });
 
     it('persists the selected category options when creating a category', async () => {
@@ -407,24 +505,32 @@ describe('catalog integrity with MongoDB', () => {
             suffix: 'pak.',
             units: 'vnt',
         });
-        await expect(variantCollection().findOne({ group, variant: largeJar })).resolves.toMatchObject({
+        await expect(
+            variantCollection().findOne(await variantKey({ group, variant: largeJar }))
+        ).resolves.toMatchObject({
             archivedAt: expect.any(Number),
         });
     });
 
-    it('renames a variant and rewrites stock rows that reference it', async () => {
+    it('renames a variant while preserving its stock references', async () => {
         const targetVariant = 'Vienas stiklainis';
+        const original = await variantCollection().findOne(await variantKey({ group: source.group, variant: jar }));
+        const originalProduct = await productCollection().findOne(await productKey(source));
         await renameVariantAction({ group: source.group, variant: jar, targetVariant });
-        const saved = await productCollection().findOne(source);
+        const saved = await readProduct(source);
 
         expect(saved?.years?.map(({ amounts }) => amounts)).toStrictEqual([
             [{ variant: targetVariant, amount: 2 }],
             [{ variant: targetVariant, amount: 3 }],
         ]);
-        await expect(variantCollection().countDocuments({ group: source.group, variant: jar })).resolves.toBe(0);
+        await expect(productCollection().findOne(await productKey(source))).resolves.toStrictEqual(originalProduct);
         await expect(
-            variantCollection().findOne({ group: source.group, variant: targetVariant })
+            variantCollection().countDocuments(await variantKey({ group: source.group, variant: jar }))
+        ).resolves.toBe(0);
+        await expect(
+            variantCollection().findOne(await variantKey({ group: source.group, variant: targetVariant }))
         ).resolves.toMatchObject({
+            _id: original?._id,
             count: 1,
             units: 'vnt',
         });
@@ -432,19 +538,67 @@ describe('catalog integrity with MongoDB', () => {
 
     it('copies a variant definition without modifying the source', async () => {
         const identity = { group: source.group, variant: largeJar };
-        const before = await variantCollection().findOne(identity);
+        const before = await variantCollection().findOne(await variantKey(identity));
         await copyVariantAction({ ...identity, targetGroup: 'Daržovės' });
 
-        await expect(variantCollection().findOne(identity)).resolves.toStrictEqual(before);
-        await expect(variantCollection().findOne({ ...identity, group: 'Daržovės' })).resolves.toMatchObject({
+        await expect(variantCollection().findOne(await variantKey(identity))).resolves.toStrictEqual(before);
+        await expect(
+            variantCollection().findOne(await variantKey({ ...identity, group: 'Daržovės' }))
+        ).resolves.toMatchObject({
             count: 1,
             units: 'vnt',
         });
     });
 
+    it('moves a product with its ID and remaps stock, history, and images to the target category', async () => {
+        const target = { group: 'Daržovės', name: source.name };
+        const sourceJarId = await variantId(source.group, jar);
+        const sourceHistoryId = await variantId(source.group, largeJar);
+        const sameGroupParent = await readProduct({ group: source.group, name: 'Braškės' });
+        const original = await productCollection().findOne(await productKey(source));
+        const history = (id: string, time: number) => [
+            { time, years: [{ year: currentYear, amounts: [{ variantId: id, amount: -1, recycled: false }] }] },
+        ];
+        await productCollection().updateOne(await productKey(source), {
+            $set: {
+                parentId: sameGroupParent!._id.toHexString(),
+                updates: history(sourceHistoryId, 100),
+                undates: history(sourceHistoryId, 101),
+                variantImages: { [sourceHistoryId]: '/images/thumbnail.png' },
+                variantPhotos: { [sourceHistoryId]: '/images/photo.png' },
+                variantImagesChecked: { [sourceHistoryId]: true },
+            },
+        });
+
+        await moveProductAction({ ...source, targetGroup: target.group });
+
+        const targetJarId = await variantId(target.group, jar);
+        const targetHistoryId = await variantId(target.group, largeJar);
+        const targetKey = await productKey(target);
+        const moved = await productCollection().findOne(targetKey);
+
+        expect(targetJarId).not.toBe(sourceJarId);
+        expect(targetHistoryId).not.toBe(sourceHistoryId);
+        expect(moved).toMatchObject({
+            ...targetKey,
+            _id: original?._id,
+            years: [
+                { year: currentYear - 1, amounts: [{ variantId: targetJarId, amount: 2 }] },
+                { year: currentYear, amounts: [{ variantId: targetJarId, amount: 3 }] },
+            ],
+            updates: history(targetHistoryId, 100),
+            undates: history(targetHistoryId, 101),
+            variantImages: { [targetHistoryId]: '/images/thumbnail.png' },
+            variantPhotos: { [targetHistoryId]: '/images/photo.png' },
+            variantImagesChecked: { [targetHistoryId]: true },
+        });
+        expect(moved).not.toHaveProperty('parentId');
+        await expect(productCollection().findOne(await productKey(source))).resolves.toBeNull();
+    });
+
     it('persists a removal marker only for the selected stock year', async () => {
         await setProductRemovingAction({ ...stock, removing: true });
-        const saved = await productCollection().findOne(source);
+        const saved = await readProduct(source);
 
         expect(saved?.years).toStrictEqual([
             { year: currentYear - 1, amounts: [{ variant: jar, amount: 2 }] },
@@ -463,14 +617,17 @@ describe('catalog integrity with MongoDB', () => {
             },
             { year: boundaryYear, time: Date.UTC(2000 + boundaryYear, 8, 1), comment: 'At the boundary', amount: 5 },
         ];
-        await productCollection().updateOne(source, {
+        const jarId = await variantId(source.group, jar);
+        await productCollection().updateOne(await productKey(source), {
             $set: {
                 updates: periods.map(({ time, comment, amount }) => ({
                     time,
                     comment,
-                    years: [{ year: currentYear - 1, amounts: [{ variant: jar, amount: -amount, recycled: false }] }],
+                    years: [
+                        { year: currentYear - 1, amounts: [{ variantId: jarId, amount: -amount, recycled: false }] },
+                    ],
                 })),
-                years: [{ year: currentYear, amounts: [{ variant: jar, amount: 3 }] }],
+                years: [{ year: currentYear, amounts: [{ variantId: jarId, amount: 3 }] }],
             },
         });
 
@@ -509,21 +666,37 @@ describe('catalog integrity with MongoDB', () => {
         await database.collection('user_profiles').insertOne(profile);
         await database.collection('sessions').insertOne(activeSession);
         try {
-            await productCollection().updateOne(source, {
+            await productCollection().updateOne(await productKey(source), {
                 $set: {
                     expiryToleranceDays: 14,
-                    years: [{ year: currentYear, amounts: [{ variant: jar, amount: 2.5 }] }],
+                    years: [
+                        {
+                            year: currentYear,
+                            amounts: [{ variantId: await variantId(source.group, jar), amount: 2.5 }],
+                        },
+                    ],
                 },
             });
             const exported = Buffer.from(await exportArchive(), 'base64');
-            await productCollection().insertOne({ group: source.group, name: 'Added after export' });
+            await productCollection().insertOne(await productKey({ group: source.group, name: 'Added after export' }));
 
             await expect(uploadArchive(exported)).resolves.toBeUndefined();
             expect((await getProductsAction()).products).toContainEqual(
                 expect.objectContaining({
                     ...source,
                     expiryToleranceDays: 14,
-                    years: [{ year: currentYear, amounts: [{ variant: jar, amount: 2.5 }] }],
+                    years: [
+                        {
+                            year: currentYear,
+                            amounts: [
+                                {
+                                    variant: jar,
+                                    variantId: await variantId(source.group, jar),
+                                    amount: 2.5,
+                                },
+                            ],
+                        },
+                    ],
                 })
             );
             await expect(productCollection().countDocuments({ name: 'Added after export' })).resolves.toBe(0);
@@ -540,6 +713,95 @@ describe('catalog integrity with MongoDB', () => {
             await database.collection('sessions').deleteOne({ tokenHash: activeSession.tokenHash });
             await database.collection('user_profiles').deleteOne({ email: profile.email });
         }
+    });
+
+    it('keeps the original product identity when a rename reuses its previous name', async () => {
+        const collection = productCollection();
+        const original = (await collection.findOne(await productKey(source)))!;
+        const productId = String(original._id);
+        const identifiedSource = { ...source, productId, groupId: original.groupId };
+        const expected = {
+            parent: '',
+            parentId: original.parentId ?? null,
+            expiryToleranceDays: original.expiryToleranceDays ?? 0,
+            image: original.image ?? '',
+        };
+        const target = {
+            ...source,
+            groupId: original.groupId,
+            parent: '',
+            parentId: expected.parentId,
+            expiryToleranceDays: 33,
+        };
+        await collection.updateOne({ _id: original._id }, { $set: { name: 'Miško avietės' } });
+        const { insertedId: replacementId } = await collection.insertOne({
+            groupId: original.groupId,
+            name: source.name,
+            ...(original.parentId && { parentId: original.parentId }),
+            ...(original.image && { image: original.image }),
+            ...(original.expiryToleranceDays && { expiryToleranceDays: original.expiryToleranceDays }),
+        });
+
+        await expect(editProductAction({ source: identifiedSource, expected, target })).resolves.toStrictEqual({
+            conflict: true,
+        });
+        await expect(collection.findOne({ _id: replacementId })).resolves.toMatchObject({ name: source.name });
+        expect((await collection.findOne({ _id: replacementId }))?.expiryToleranceDays).toBe(
+            original.expiryToleranceDays
+        );
+
+        await expect(
+            editProductAction({
+                source: { ...identifiedSource, name: 'Miško avietės' },
+                expected,
+                target: { ...target, name: 'Miško avietės' },
+            })
+        ).resolves.toBeUndefined();
+        await expect(collection.findOne({ _id: original._id })).resolves.toMatchObject({ expiryToleranceDays: 33 });
+    });
+
+    it('creates a product under the chosen category and parent even after their labels change', async () => {
+        const collection = productCollection();
+        const parent = (await collection.findOne(await productKey(source)))!;
+        await renameGroupAction({ group: source.group, targetGroup: 'Miško uogos' });
+        await collection.updateOne({ _id: parent._id }, { $set: { name: 'Miško avietės' } });
+
+        const id = await addProductAction({
+            group: source.group,
+            groupId: parent.groupId,
+            name: 'Dovana',
+            parent: source.name,
+            parentId: String(parent._id),
+        });
+
+        expect((await getProductsAction()).products).toContainEqual(
+            expect.objectContaining({
+                id,
+                group: 'Miško uogos',
+                groupId: parent.groupId,
+                parent: 'Miško avietės',
+                parentId: String(parent._id),
+                name: 'Dovana',
+            })
+        );
+    });
+
+    it('applies a review to the original product after a rename', async () => {
+        const collection = productCollection();
+        const original = (await collection.findOne(await productKey(source)))!;
+        await collection.updateOne({ _id: original._id }, { $set: { name: 'Miško avietės', missing: true } });
+        const { insertedId: replacementId } = await collection.insertOne({
+            groupId: original.groupId,
+            name: source.name,
+            missing: true,
+        });
+
+        await expect(
+            applyReviewAction({ updates: [{ productId: String(original._id), missing: false }] })
+        ).resolves.toBeUndefined();
+
+        expect((await collection.findOne({ _id: original._id }))?.missing).toBeUndefined();
+        await expect(collection.findOne({ _id: replacementId })).resolves.toMatchObject({ missing: true });
     });
 
     it('can replace the catalog with empty collections', async () => {
@@ -570,15 +832,52 @@ describe('catalog integrity with MongoDB', () => {
             releaseFirst.resolve();
             await Promise.all([first, second]);
 
+            const secondId = await groupId('Second');
+
             await expect(catalog()).resolves.toStrictEqual([
                 [expect.objectContaining({ group: 'Second', order: 0 })],
-                [expect.objectContaining({ group: 'Second', variant: 'Variant', order: 0 })],
-                [expect.objectContaining({ group: 'Second', name: 'Product' })],
+                [expect.objectContaining({ groupId: secondId, variant: 'Variant', order: 0 })],
+                [expect.objectContaining({ groupId: secondId, name: 'Product' })],
             ]);
         } finally {
             releaseFirst.resolve();
             await first;
         }
+    });
+
+    it('retries product creation against the new category ID after a concurrent import', async () => {
+        const draft = { group: source.group, name: 'Concurrent product' };
+        const previousGroupId = await groupId(draft.group);
+        const importHasLock = Promise.withResolvers<void>();
+        const releaseImport = Promise.withResolvers<void>();
+        const replacing = importEverything(
+            { groups: [{ group: draft.group, order: 0 }], variants: [], products: [] },
+            async () => {
+                importHasLock.resolve();
+                await releaseImport.promise;
+            }
+        );
+        try {
+            await Promise.race([importHasLock.promise, replacing]);
+
+            await expect(addProductAction(draft)).rejects.toMatchObject({
+                errorLabels: expect.arrayContaining(['TransientTransactionError']),
+            });
+            await expect(productCollection().findOne({ name: draft.name })).resolves.toBeNull();
+        } finally {
+            releaseImport.resolve();
+            await replacing;
+        }
+
+        const replacementGroupId = await groupId(draft.group);
+
+        expect(replacementGroupId).not.toBe(previousGroupId);
+
+        await expect(addProductAction(draft)).resolves.toBeUndefined();
+        await expect(productCollection().findOne({ name: draft.name })).resolves.toMatchObject({
+            groupId: replacementGroupId,
+        });
+        await expect(productCollection().countDocuments({ groupId: previousGroupId })).resolves.toBe(0);
     });
 
     it('reads an imported legacy product with null history years and stock amounts', async () => {
@@ -610,29 +909,34 @@ describe('catalog integrity with MongoDB', () => {
     });
 
     it('rolls back earlier collection writes when the last collection violates a unique index', async () => {
+        const groups = database.collection('groups');
+        const index = await groups.createIndex({ order: 1 }, { name: 'integration_unique_order', unique: true });
         const before = await catalog();
         const image = 'ab/cd/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png';
         const filesBefore = await readdir(imageDirectory.path, { recursive: true });
+        try {
+            await expect(
+                importCatalog(
+                    {
+                        products: [{ group: 'New', name: 'New product', image: `/images/${image}` }],
+                        variants: [{ group: 'New', variant: 'New variant', order: 0 }],
+                        groups: [
+                            { group: 'New', order: 0 },
+                            { group: 'Duplicate order', order: 0 },
+                        ],
+                    },
+                    { [image]: 'not published' }
+                )
+            ).resolves.toBe(SchemaError.ImportFailed);
 
-        await expect(
-            importCatalog(
-                {
-                    products: [{ group: 'New', name: 'New product', image: `/images/${image}` }],
-                    variants: [{ group: 'New', variant: 'New variant', order: 0 }],
-                    groups: [
-                        { group: 'New', order: 0 },
-                        { group: 'New', order: 1 },
-                    ],
-                },
-                { [image]: 'not published' }
-            )
-        ).resolves.toBe(SchemaError.ImportFailed);
-
-        await expect(catalog()).resolves.toStrictEqual(before);
-        await expect(readdir(imageDirectory.path, { recursive: true })).resolves.toStrictEqual(filesBefore);
+            await expect(catalog()).resolves.toStrictEqual(before);
+            await expect(readdir(imageDirectory.path, { recursive: true })).resolves.toStrictEqual(filesBefore);
+        } finally {
+            await groups.dropIndex(index);
+        }
     });
 
-    it('restores images at new paths and rewrites every catalog reference to the same archived image', async () => {
+    it('restores a separate file for each reference to an archived image', async () => {
         const image = 'ab/cd/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png';
         const unreferenced = 'ab/cd/dddddddddddddddddddddddddddddddd.png';
         const archiveUrl = `/images/${image}`;
@@ -661,26 +965,99 @@ describe('catalog integrity with MongoDB', () => {
             importCatalog(archived, { [image]: 'archive image', [unreferenced]: 'unused' })
         ).resolves.toBeUndefined();
 
-        const restored = await productCollection().findOne(source);
-        const url = restored?.image;
-
-        expect(url).toMatch(/^\/images\/[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{32}\.png$/);
-        expect(url).not.toBe(archiveUrl);
-        expect(restored).toMatchObject({ photo: url, variantImages: { [jar]: url }, variantPhotos: { [jar]: url } });
-        await expect(database.collection('groups').findOne({ group: source.group })).resolves.toMatchObject({
-            image: url,
-            photo: url,
-        });
-        await expect(readFile(path.join(imageDirectory.path, url!.slice('/images/'.length)), 'utf8')).resolves.toBe(
-            'archive image'
+        const restored = await productCollection().findOne(await productKey(source));
+        const restoredGroup = await database.collection('groups').findOne({ group: source.group });
+        const restoredVariant = await variantCollection().findOne(
+            await variantKey({ group: source.group, variant: jar })
         );
-        await expect(readFile(oldPath, 'utf8')).resolves.toBe('existing image');
 
+        expect(restoredVariant).toMatchObject({ archivedAt: 0 });
+
+        const restoredVariantId = restoredVariant!._id.toHexString();
+
+        const urls = [
+            restored?.image,
+            restored?.photo,
+            restored?.variantImages?.[restoredVariantId],
+            restored?.variantPhotos?.[restoredVariantId],
+            restoredGroup?.image,
+            restoredGroup?.photo,
+        ];
+
+        const paths = urls.map((url) => path.join(imageDirectory.path, url!.slice('/images/'.length)));
         const filesAfter = (await readdir(imageDirectory.path, { recursive: true })).filter((file) =>
             file.endsWith('.png')
         );
+        const readImages = (files: readonly string[]) =>
+            Promise.all(
+                files.map((file) => readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => error.code))
+            );
 
-        expect(filesAfter).toHaveLength(filesBefore.length + 1);
+        expect({
+            urls,
+            uniqueUrls: new Set([archiveUrl, ...urls]).size,
+            fileCount: filesAfter.length,
+            contents: await readImages([...paths, oldPath]),
+        }).toStrictEqual({
+            urls: Array.from({ length: 6 }, () =>
+                expect.stringMatching(/^\/images\/[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{32}\.png$/)
+            ),
+            uniqueUrls: 7,
+            fileCount: filesBefore.length + 6,
+            contents: [...Array<string>(6).fill('archive image'), 'existing image'],
+        });
+
+        const [productImage] = paths;
+        const products = productCollection();
+        const productId = restored!._id.toHexString();
+        await database.command({ collMod: products.collectionName, validator: { blocked: { $exists: true } } });
+        try {
+            await expect(setProductImageAction({ ...source, productId, image: '' })).rejects.toMatchObject({
+                code: 121,
+            });
+            await expect(readFile(productImage, 'utf8')).resolves.toBe('archive image');
+            await expect(productCollection().findOne(await productKey(source))).resolves.toMatchObject({
+                image: urls[0],
+            });
+
+            await expect(importCatalog(archived, { [image]: 'archive image' })).resolves.toBe(SchemaError.ImportFailed);
+            await expect(
+                readdir(imageDirectory.path, { recursive: true }).then((files) =>
+                    files.filter((file) => file.endsWith('.png')).sort()
+                )
+            ).resolves.toStrictEqual(filesAfter.toSorted());
+        } finally {
+            await database.command({ collMod: products.collectionName, validator: {} });
+        }
+
+        await setProductImageAction({ ...source, name: 'Previous name', productId, image: '' });
+
+        await expect(readImages(paths)).resolves.toStrictEqual([
+            'ENOENT',
+            'ENOENT',
+            'archive image',
+            'archive image',
+            'archive image',
+            'archive image',
+        ]);
+
+        await setVariantImageAction({
+            ...source,
+            name: 'Previous name',
+            productId,
+            variant: 'Previous label',
+            variantId: restoredVariantId,
+            image: '',
+        });
+
+        await expect(readImages(paths)).resolves.toStrictEqual([
+            'ENOENT',
+            'ENOENT',
+            'ENOENT',
+            'ENOENT',
+            'archive image',
+            'archive image',
+        ]);
     });
 
     it('keeps the catalog intact when image storage cannot be written', async () => {

@@ -17,7 +17,7 @@ import { useSetAmounts } from '~/features/products/hooks/useSetAmounts';
 import { useUndoProduct } from '~/features/products/hooks/useUndoProduct';
 import { VariantBox } from '~/features/variants/VariantBox';
 import { trackFaroEvent } from '~/lib/observability/faro';
-import type { ProductAmounts } from '~/schema';
+import { SchemaError, type ProductAmounts } from '~/schema';
 import { setAmountsAction } from '~/server/actions/products';
 import { useProducts } from '~/store/products';
 import { useGroupVariantNames } from '~/store/variants';
@@ -98,6 +98,9 @@ vi.mock(import('~/features/products/AmountExpanded'), () => ({
         <div>
             <button type="button" onClick={() => onChange('updated', delta.updated - 1)}>
                 decrease-updated
+            </button>
+            <button type="button" onClick={() => onChange('updated', delta.updated + 1)}>
+                increase-updated
             </button>
             <button type="button" onClick={() => onChange('consumed', delta.consumed - 1)}>
                 decrease-consumed
@@ -222,6 +225,93 @@ describe('<AmountVariantsTab>', () => {
             </MockThemeActive>
         );
     }
+
+    it('keeps a consumption draft and blocks saving when another session used the remaining stock', async () => {
+        const mockUpdate = vi.fn();
+        vi.mocked(useSetAmounts).mockReturnValue(mockUpdate);
+        const dialog = () => (
+            <MockThemeActive active={{ action: 'values', data: baseActive }}>
+                <AmountVariantsTab />
+            </MockThemeActive>
+        );
+        const product = { group, name: baseActive.name };
+        vi.mocked(useProducts).mockReturnValue([{ ...product, years: [{ year: 2023, amounts: baseActive.amounts! }] }]);
+        const { rerender } = render(dialog());
+        await user.click(screen.getByRole('button', { name: /\bd\b/ }));
+        await user.click(screen.getAllByText('decrease-consumed')[0]);
+
+        expect(screen.getByRole('button', { name: /^update$/i })).toBeEnabled();
+
+        vi.mocked(useProducts).mockReturnValue([
+            { ...product, years: [{ year: 2023, amounts: [{ variant: 'p', amount: 3 }] }] },
+        ]);
+        rerender(dialog());
+
+        expect(screen.getByRole('alert')).toHaveTextContent('There is less stock available now');
+        expect(screen.getByRole('button', { name: /^update$/i })).toBeDisabled();
+        expect(mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the quantity draft if the server detects a conflict during save', async () => {
+        const update = vi.fn().mockRejectedValueOnce(new Error(SchemaError.ConcurrentEdit));
+        const onClose = vi.fn();
+        vi.mocked(useSetAmounts).mockReturnValue(update);
+        renderTab(baseActive, undefined, onClose);
+        await user.click(screen.getByRole('button', { name: /\bd\b/ }));
+        await user.click(screen.getAllByText('decrease-consumed')[0]);
+        await user.click(screen.getByRole('button', { name: /^update$/i }));
+
+        expect(screen.getByRole('alert')).toHaveTextContent(SchemaError.ConcurrentEdit);
+        expect(screen.getByRole('button', { name: /^update$/i })).toBeEnabled();
+        expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('keeps a stock draft attached to its original product and variant after renames', async () => {
+        const update = vi.fn().mockResolvedValue(undefined);
+        vi.mocked(useSetAmounts).mockReturnValue(update);
+        const productId = '000000000000000000000001';
+        const variantId = '000000000000000000000002';
+        const amount = { variant: 'd', variantId, amount: 2 };
+        const active = { ...baseActive, productId, amounts: [amount] };
+        const original = {
+            group,
+            name: active.name,
+            id: productId,
+            years: [{ year: active.year, amounts: [amount] }],
+        };
+        vi.mocked(useProducts).mockReturnValue([original]);
+        const dialog = () => (
+            <MockThemeActive active={{ action: 'values', data: active }}>
+                <AmountVariantsTab />
+            </MockThemeActive>
+        );
+        const { rerender } = render(dialog());
+        await user.click(screen.getByRole('button', { name: /\bd\b/ }));
+        await user.click(screen.getByText('decrease-consumed'));
+
+        vi.mocked(useProducts).mockReturnValue([
+            { ...original, id: '000000000000000000000003', years: [] },
+            {
+                ...original,
+                name: 'Naujas pavadinimas',
+                years: [{ year: active.year, amounts: [{ ...amount, variant: 'Pervadintas' }] }],
+            },
+        ]);
+        rerender(dialog());
+
+        expect(screen.getByRole('button', { name: /Pervadintas/ })).toHaveAttribute('aria-expanded', 'true');
+
+        await user.click(screen.getByRole('button', { name: /^update$/i }));
+
+        expect(update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                productId,
+                name: 'Naujas pavadinimas',
+                amounts: [{ variant: 'Pervadintas', variantId, amount: -1, recycled: false }],
+            }),
+            true
+        );
+    });
 
     it.each([
         { reduceMotion: false, behavior: 'smooth' },
@@ -387,13 +477,16 @@ describe('<AmountVariantsTab>', () => {
         await user.click(screen.getAllByText('decrease-updated')[0]);
         await user.click(screen.getByRole('button', { name: /^update$/i }));
 
-        expect(mockUpdate).toHaveBeenCalledWith({
-            group,
-            name: 'Avietės',
-            year: 2023,
-            amounts: expect.any(Array),
-            comment: undefined,
-        });
+        expect(mockUpdate).toHaveBeenCalledWith(
+            {
+                group,
+                name: 'Avietės',
+                year: 2023,
+                amounts: expect.any(Array),
+                comment: undefined,
+            },
+            true
+        );
     });
 
     it('retains drafts across years and submits them together', async () => {
@@ -440,7 +533,8 @@ describe('<AmountVariantsTab>', () => {
             expect.arrayContaining([
                 expect.objectContaining({ year: 2023, amounts: [{ variant: 'd', amount: -1, recycled: false }] }),
                 expect.objectContaining({ year: 2024, amounts: [{ variant: 'd', amount: -1, recycled: true }] }),
-            ])
+            ]),
+            true
         );
     });
 
@@ -551,7 +645,10 @@ describe('<AmountVariantsTab>', () => {
 
         await user.selectOptions(screen.getByRole('combobox'), screen.getByRole('option', { name: /new variant/i }));
 
-        expect(VariantBox).toHaveBeenCalledWith(expect.objectContaining({ opened: true, group }), undefined);
+        expect(VariantBox).toHaveBeenCalledWith(
+            expect.objectContaining({ opened: true, group, lockGroup: true }),
+            undefined
+        );
     });
 
     it('after creating a variant, it appears in the list and is expanded', async () => {
@@ -692,13 +789,16 @@ describe('<AmountVariantsTab>', () => {
         await user.click(screen.getByRole('button', { name: /^update$/i }));
 
         // comment is '' so it passes undefined
-        expect(mockUpdate).toHaveBeenCalledWith({
-            group,
-            name: 'Avietės',
-            year: 2023,
-            amounts: expect.any(Array),
-            comment: undefined,
-        });
+        expect(mockUpdate).toHaveBeenCalledWith(
+            {
+                group,
+                name: 'Avietės',
+                year: 2023,
+                amounts: expect.any(Array),
+                comment: undefined,
+            },
+            true
+        );
     });
 
     it('passes consumed delta in changes array', async () => {
@@ -719,13 +819,16 @@ describe('<AmountVariantsTab>', () => {
         await user.click(screen.getAllByText('decrease-consumed')[0]);
         await user.click(screen.getByRole('button', { name: /^update$/i }));
 
-        expect(mockUpdate).toHaveBeenCalledWith({
-            group,
-            name: 'Avietės',
-            year: 2023,
-            amounts: expect.arrayContaining([expect.objectContaining({ variant: 'd', recycled: false })]),
-            comment: undefined,
-        });
+        expect(mockUpdate).toHaveBeenCalledWith(
+            {
+                group,
+                name: 'Avietės',
+                year: 2023,
+                amounts: expect.arrayContaining([expect.objectContaining({ variant: 'd', recycled: false })]),
+                comment: undefined,
+            },
+            true
+        );
     });
 
     it('passes recycled delta in changes array', async () => {
@@ -746,13 +849,16 @@ describe('<AmountVariantsTab>', () => {
         await user.click(screen.getAllByText('decrease-recycled')[0]);
         await user.click(screen.getByRole('button', { name: /^update$/i }));
 
-        expect(mockUpdate).toHaveBeenCalledWith({
-            group,
-            name: 'Avietės',
-            year: 2023,
-            amounts: expect.arrayContaining([expect.objectContaining({ variant: 'd', recycled: true })]),
-            comment: undefined,
-        });
+        expect(mockUpdate).toHaveBeenCalledWith(
+            {
+                group,
+                name: 'Avietės',
+                year: 2023,
+                amounts: expect.arrayContaining([expect.objectContaining({ variant: 'd', recycled: true })]),
+                comment: undefined,
+            },
+            true
+        );
     });
 
     it('uses liveAmounts from activeProduct.years when available', () => {
@@ -1150,16 +1256,19 @@ describe('suspicious amounts', () => {
         // After adding, visibleKeys = ['d', 'd|suspicious', 'p'] (DOM order).
         // d|suspicious is now the open (expanded) panel at DOM index 1.
         // handleDeltaChange stores the delta under expandedKey ('d|suspicious').
-        await user.click(screen.getAllByText('decrease-updated')[1]);
+        await user.click(screen.getAllByText('increase-updated')[1]);
         await user.click(screen.getByRole('button', { name: /^update$/i }));
 
-        expect(mockUpdate).toHaveBeenCalledWith({
-            group,
-            name: 'Avietės',
-            year: 2023,
-            amounts: expect.arrayContaining([expect.objectContaining({ variant: 'd', suspicious: true })]),
-            comment: undefined,
-        });
+        expect(mockUpdate).toHaveBeenCalledWith(
+            {
+                group,
+                name: 'Avietės',
+                year: 2023,
+                amounts: expect.arrayContaining([expect.objectContaining({ variant: 'd', suspicious: true })]),
+                comment: undefined,
+            },
+            true
+        );
     });
 });
 
@@ -1250,16 +1359,19 @@ describe('home amounts', () => {
         // After adding, visibleKeys = ['d', 'd|home', 'p'] (DOM order).
         // d|home is now the open (expanded) panel at DOM index 1.
         // handleDeltaChange stores the delta under expandedKey ('d|home').
-        await user.click(screen.getAllByText('decrease-updated')[1]);
+        await user.click(screen.getAllByText('increase-updated')[1]);
         await user.click(screen.getByRole('button', { name: /^update$/i }));
 
-        expect(mockUpdate).toHaveBeenCalledWith({
-            group,
-            name: 'Avietės',
-            year: 2023,
-            amounts: expect.arrayContaining([expect.objectContaining({ variant: 'd', home: true })]),
-            comment: undefined,
-        });
+        expect(mockUpdate).toHaveBeenCalledWith(
+            {
+                group,
+                name: 'Avietės',
+                year: 2023,
+                amounts: expect.arrayContaining([expect.objectContaining({ variant: 'd', home: true })]),
+                comment: undefined,
+            },
+            true
+        );
     });
 
     it('home amounts with zero balance are not shown in the list', () => {
@@ -1393,18 +1505,21 @@ describe('expiry amounts', () => {
         await user.click(screen.getAllByText('Pick 2026-08-15')[0]);
 
         // The new dated row (index 1) is now the expanded one.
-        await user.click(screen.getAllByText('decrease-updated')[1]);
+        await user.click(screen.getAllByText('increase-updated')[1]);
         await user.click(screen.getByRole('button', { name: /^update$/i }));
 
-        expect(mockUpdate).toHaveBeenCalledWith({
-            group,
-            name: 'Avietės',
-            year: 2023,
-            amounts: expect.arrayContaining([
-                expect.objectContaining({ variant: 'd', expiresAt: new Date(2026, 7, 15).getTime() }),
-            ]),
-            comment: undefined,
-        });
+        expect(mockUpdate).toHaveBeenCalledWith(
+            {
+                group,
+                name: 'Avietės',
+                year: 2023,
+                amounts: expect.arrayContaining([
+                    expect.objectContaining({ variant: 'd', expiresAt: new Date(2026, 7, 15).getTime() }),
+                ]),
+                comment: undefined,
+            },
+            true
+        );
     });
 
     it('already-present dated amount from amounts prop shows in the list', () => {

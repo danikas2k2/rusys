@@ -98,9 +98,28 @@ function ProductTileComponent({
         }
         setActive({
             action: 'values',
-            data: { group, name, year, amounts: ownAmounts, image: product.image, photo: product.photo },
+            data: {
+                group,
+                name,
+                ...(product.id ? { productId: product.id } : {}),
+                year,
+                amounts: ownAmounts,
+                image: product.image,
+                photo: product.photo,
+            },
         });
-    }, [isSummaryTile, onToggleExpand, setActive, group, name, year, ownAmounts, product.image, product.photo]);
+    }, [
+        isSummaryTile,
+        onToggleExpand,
+        setActive,
+        group,
+        name,
+        year,
+        ownAmounts,
+        product.id,
+        product.image,
+        product.photo,
+    ]);
 
     const handleToggleExpand = useCallback(
         (e: React.MouseEvent) => {
@@ -116,9 +135,14 @@ function ProductTileComponent({
                 control: 'missing',
                 state: product.missing ? 'unchecked' : 'checked',
             });
-            await setMissing({ group, name, missing: !product.missing });
+            await setMissing({
+                group,
+                name,
+                ...(product.id ? { productId: product.id } : {}),
+                missing: !product.missing,
+            });
         }
-    }, [available, setMissing, group, name, product.missing]);
+    }, [available, setMissing, group, name, product.id, product.missing]);
 
     return (
         <GridTile

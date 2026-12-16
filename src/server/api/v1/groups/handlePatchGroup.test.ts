@@ -90,6 +90,16 @@ describe('handlePatchGroup', () => {
         });
     });
 
+    it('passes the supplied ID through and rejects a stale rename', async () => {
+        const id = '000000000000000000000001';
+        vi.mocked(renameGroupAction).mockResolvedValueOnce({ conflict: true });
+
+        const response = await patch({ id, targetGroup: 'Uogos' });
+
+        expect(renameGroupAction).toHaveBeenCalledWith(expect.objectContaining({ id, targetGroup: 'Uogos' }));
+        expect(response.status).toBe(409);
+    });
+
     it.each([
         [SchemaError.InvalidRequest, 400, 'VALIDATION_ERROR', SchemaError.InvalidRequest],
         [SchemaError.CategoryAlreadyExists, 400, 'VALIDATION_ERROR', SchemaError.CategoryAlreadyExists],

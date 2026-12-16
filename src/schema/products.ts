@@ -5,14 +5,15 @@ import { removingYearAmountsSchema, variantAmounts } from '~/schema/amounts';
 import { SchemaError } from '~/schema/errors';
 import { groupIdentitySchema } from '~/schema/groups';
 import { productHistoryCache, productHistoryEntries } from '~/schema/history';
-import { parentProductName, validGroupName, validProductName, validVariantName } from '~/schema/names';
+import { catalogIdSchema, parentProductName, validGroupName, validProductName, validVariantName } from '~/schema/names';
 import { validYear } from '~/schema/year';
 
 export { parentProductName, validProductName } from '~/schema/names';
 
-/** Strict product identity with normalized group and product names; shared by product operation requests. */
+/** Product requests carry display names plus the stable product ID when available. */
 export const productIdentitySchema = groupIdentitySchema.safeExtend({
     name: validProductName,
+    productId: catalogIdSchema.optional(),
 });
 export type ProductIdentity = z.infer<typeof productIdentitySchema>;
 
@@ -21,7 +22,10 @@ export type ProductIdentity = z.infer<typeof productIdentitySchema>;
  * Stock and history lists are readonly. History entries may be full changes or year-only markers;
  * the loaded history cache belongs only to the client and is never persisted.
  */
-export const productSchema = productIdentitySchema.safeExtend({
+export const productSchema = productIdentitySchema.omit({ productId: true }).safeExtend({
+    id: catalogIdSchema.optional(),
+    groupId: catalogIdSchema.optional(),
+    parentId: catalogIdSchema.optional(),
     parent: parentProductName.optional(),
     /** Additional usable days after expiresAt; request validation enforces whole, non-negative days separately. */
     expiryToleranceDays: z.number().optional(),
@@ -85,17 +89,21 @@ export type RenameProduct = z.infer<typeof renameProductSchema>;
 /** Moves a product to a required group, with an optional new name; child/duplicate checks run separately. */
 export const moveProductSchema = productIdentitySchema.safeExtend({
     targetGroup: validGroupName,
+    targetGroupId: catalogIdSchema.optional(),
     targetName: validProductName.optional(),
 });
 export type MoveProduct = z.infer<typeof moveProductSchema>;
 
 /** Sets a normalized parent name, or clears it when omitted/undefined; hierarchy checks run in the data layer. */
-export const setProductParentSchema = productIdentitySchema.safeExtend({ parent: validProductName.optional() });
+export const setProductParentSchema = productIdentitySchema.safeExtend({
+    parent: validProductName.optional(),
+    parentId: catalogIdSchema.optional(),
+});
 export type SetProductParent = z.infer<typeof setProductParentSchema>;
 
 /** Product creation input with an optional parent; shares the strict parent-update request shape. */
-export const addProductSchema = setProductParentSchema;
-export type AddProduct = SetProductParent;
+export const addProductSchema = setProductParentSchema.safeExtend({ groupId: catalogIdSchema.optional() });
+export type AddProduct = z.infer<typeof addProductSchema>;
 
 /** Sets expiry tolerance in non-negative whole days without coercion; zero clears the stored tolerance. */
 export const setProductExpiryToleranceSchema = productIdentitySchema.safeExtend({
@@ -114,7 +122,10 @@ export type SetProductMissing = z.infer<typeof setProductMissingSchema>;
 
 /** Strict bulk review request with at least one missing-status update; parsing freezes the updates array. */
 export const applyReviewSchema = z.strictObject({
-    updates: z.array(setProductMissingSchema).min(1, SchemaError.ReviewUpdatesInvalid).readonly(),
+    updates: z
+        .array(z.union([z.strictObject({ productId: catalogIdSchema, missing: z.boolean() }), setProductMissingSchema]))
+        .min(1, SchemaError.ReviewUpdatesInvalid)
+        .readonly(),
 });
 export type ApplyReview = z.infer<typeof applyReviewSchema>;
 
@@ -137,6 +148,7 @@ export type SetProductImage = z.infer<typeof setProductImageSchema>;
 /** Sets a product-specific variant image using the same image-string rules as the main product image. */
 export const setVariantImageSchema = productIdentitySchema.safeExtend({
     variant: validVariantName,
+    variantId: catalogIdSchema.optional(),
     image: z.string(SchemaError.InvalidRequest),
 });
 export type SetVariantImage = z.infer<typeof setVariantImageSchema>;
@@ -156,6 +168,7 @@ export const transferAmountsSchema = setAmountsSchema
     .safeExtend({
         targetGroup: validGroupName,
         targetName: validProductName,
+        targetProductId: catalogIdSchema.optional(),
     })
     .refine(({ amounts }) => amounts.every(({ amount }) => amount > 0), SchemaError.VariantAndPositiveAmountRequired);
 export type TransferAmounts = z.infer<typeof transferAmountsSchema>;
@@ -163,6 +176,7 @@ export type TransferAmounts = z.infer<typeof transferAmountsSchema>;
 /** Reclassifies a positive consumed quantity as recycled for a variant, with optional stock-row selectors. */
 export const moveConsumedToRecycledSchema = productYearIdentitySchema.safeExtend({
     variant: validVariantName,
+    variantId: catalogIdSchema.optional(),
     amount: positiveAmount,
     sourceSessionId: z.string().min(1),
     flags: moveFlagsSchema.optional(),

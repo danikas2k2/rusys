@@ -2,8 +2,8 @@ import { Checkbox, Group, Table, Title } from '@mantine/core';
 import React, { useCallback } from 'react';
 
 import { ProductAvatar } from '~/features/products/ProductAvatar';
+import { reviewProductKey } from '~/features/review/reviewIdentity';
 import { UntouchedCheckboxIcon } from '~/features/review/UntouchedCheckboxIcon';
-import { getId } from '~/lib/utils/id';
 import type { Product } from '~/schema';
 
 interface ReviewProductRowProps {
@@ -25,11 +25,12 @@ export function ReviewProductRow({
     gridIndex = 0,
     gridRows,
 }: ReviewProductRowProps) {
+    const key = reviewProductKey(product);
     const handleChange = useCallback(
         (e: React.ChangeEvent<HTMLInputElement>) => {
-            onToggle(getId(product.group, product.name), e.currentTarget.checked);
+            onToggle(key, e.currentTarget.checked);
         },
-        [onToggle, product.group, product.name]
+        [onToggle, key]
     );
 
     return (

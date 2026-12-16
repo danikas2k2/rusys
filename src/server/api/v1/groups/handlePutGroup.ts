@@ -1,3 +1,4 @@
+import { isCatalogConflict } from '~/common/catalog';
 import { groupIdentitySchema, SchemaError, updateGroupSchema, ZodError } from '~/schema';
 import { updateGroupAction } from '~/server/actions/groups';
 import type { ApiRequest, ApiResponse } from '~/server/api/next';
@@ -6,8 +7,12 @@ import { sendError } from '~/server/api/v1/utils';
 export async function handlePutGroup(req: ApiRequest, res: ApiResponse): Promise<void> {
     try {
         const { group } = groupIdentitySchema.parse(req.params);
-        const { annual, review, image } = updateGroupSchema.partial().parse(req.body);
-        await updateGroupAction({ group, annual, review, image });
+        const { annual, review, image, id } = updateGroupSchema.partial().parse(req.body);
+        const outcome = await updateGroupAction({ group, annual, review, image, ...(id && { id }) });
+        if (isCatalogConflict(outcome)) {
+            sendError(res, 409, 'OPERATION_REJECTED', SchemaError.ConcurrentEdit);
+            return;
+        }
         res.status(204).end();
     } catch (cause) {
         if (cause instanceof ZodError) {

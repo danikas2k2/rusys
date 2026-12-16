@@ -8,8 +8,7 @@ import React from 'react';
 import { GroupFilterWrapper } from '~/features/filters/GroupFilterContext';
 import { useUpdateGroup } from '~/features/groups/hooks/useUpdateGroup';
 import { useAddProduct } from '~/features/products/hooks/useAddProduct';
-import { useMoveProduct } from '~/features/products/hooks/useMoveProduct';
-import { useRenameProduct } from '~/features/products/hooks/useRenameProduct';
+import { useEditProduct } from '~/features/products/hooks/useEditProduct';
 import { useSetProductExpiryTolerance } from '~/features/products/hooks/useSetProductExpiryTolerance';
 import { useSetProductImage } from '~/features/products/hooks/useSetProductImage';
 import { useSetProductParent } from '~/features/products/hooks/useSetProductParent';
@@ -24,10 +23,10 @@ vi.mock(import('~/lib/utils/uploadWithProgress'));
 
 vi.mock(import('~/features/products/hooks/useAddProduct'));
 vi.mock(import('~/features/products/hooks/useDeleteProduct'));
-vi.mock(import('~/features/products/hooks/useMoveProduct'));
-vi.mock(import('~/features/products/hooks/useRenameProduct'));
+vi.mock(import('~/features/products/hooks/useEditProduct'));
 vi.mock(import('~/features/products/hooks/useSetProductImage'));
 vi.mock(import('~/features/products/hooks/useSetProductExpiryTolerance'));
+vi.mock(import('~/features/products/hooks/useSetProductParent'));
 vi.mock(import('~/features/products/hooks/useSetProductParent'));
 vi.mock(import('~/features/groups/hooks/useUpdateGroup'));
 vi.mock(import('~/features/groups/hooks/useRenameGroup'));
@@ -98,7 +97,11 @@ async function getParentProductCombobox() {
 }
 
 describe('<ProductBox>', () => {
+    const editProduct = vi.fn<ReturnType<typeof useEditProduct>>();
+
     beforeEach(() => {
+        editProduct.mockReset().mockResolvedValue(undefined);
+        vi.mocked(useEditProduct).mockReturnValue(editProduct);
         vi.mocked(dropImageAction).mockResolvedValue(undefined);
         vi.mocked(uploadWithProgress).mockImplementation(async (_method, _url, _body, progress, response) => {
             progress?.(100);
@@ -239,8 +242,6 @@ describe('<ProductBox>', () => {
     });
 
     it('saves a changed expiry tolerance when editing a product', async () => {
-        const setProductExpiryTolerance = vi.fn().mockResolvedValue(true);
-        vi.mocked(useSetProductExpiryTolerance).mockReturnValue(setProductExpiryTolerance);
         render(
             <MockThemeData state={state}>
                 <ProductBox opened group="Uogienės" name="Avietės" expiryToleranceDays={0} onClose={onClose} />
@@ -252,7 +253,168 @@ describe('<ProductBox>', () => {
         await user.type(screen.getByRole('textbox', { name: 'Expiry tolerance' }), '2 sav.');
         await user.click(screen.getByRole('button', { name: 'Update' }));
 
-        expect(setProductExpiryTolerance).toHaveBeenCalledWith({ group: 'Uogienės', name: 'Avietės', days: 14 });
+        expect(editProduct).toHaveBeenCalledWith(
+            expect.objectContaining({
+                target: expect.objectContaining({ group: 'Uogienės', name: 'Avietės', expiryToleranceDays: 14 }),
+            })
+        );
+    });
+
+    it('keeps local edits when the live product changes and rebases onto the latest unedited fields', async () => {
+        const { rerender } = render(
+            <MockThemeData state={state}>
+                <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
+            </MockThemeData>
+        );
+        const title = screen.getByRole('textbox', { name: 'Title' });
+        await user.clear(title);
+        await user.type(title, 'Agrastai');
+
+        rerender(
+            <MockThemeData
+                state={{
+                    ...state,
+                    products: state.products.map((product) =>
+                        product.group === 'Uogienės' && product.name === 'Avietės'
+                            ? { ...product, expiryToleranceDays: 14 }
+                            : product
+                    ),
+                }}
+            >
+                <ProductBox opened group="Uogienės" name="Avietės" expiryToleranceDays={14} onClose={onClose} />
+            </MockThemeData>
+        );
+
+        const keepEdits = await screen.findByRole('button', { name: 'Keep my edits' });
+        const submit = screen.getByRole('button', { name: 'Update' });
+
+        expect(title).toHaveValue('Agrastai');
+        expect(submit).toBeDisabled();
+
+        fireEvent.submit(submit.closest('form')!);
+
+        expect(editProduct).not.toHaveBeenCalled();
+
+        await user.click(keepEdits);
+        await user.click(screen.getByRole('button', { name: 'Update' }));
+
+        expect(editProduct).toHaveBeenCalledExactlyOnceWith({
+            source: { group: 'Uogienės', name: 'Avietės' },
+            expected: { parent: '', expiryToleranceDays: 14, image: '' },
+            target: { group: 'Uogienės', name: 'Agrastai', parent: '', expiryToleranceDays: 14, image: undefined },
+        });
+    });
+
+    it('loads server values and discards the local draft at the editor’s request', async () => {
+        const { rerender } = render(
+            <MockThemeData state={state}>
+                <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
+            </MockThemeData>
+        );
+        const title = screen.getByRole('textbox', { name: 'Title' });
+        await user.clear(title);
+        await user.type(title, 'Agrastai');
+
+        const image = '/images/ab/cd/new.png';
+        rerender(
+            <MockThemeData
+                state={{
+                    ...state,
+                    products: state.products.map((product) =>
+                        product.group === 'Uogienės' && product.name === 'Avietės' ? { ...product, image } : product
+                    ),
+                }}
+            >
+                <ProductBox opened group="Uogienės" name="Avietės" image={image} onClose={onClose} />
+            </MockThemeData>
+        );
+
+        await user.click(await screen.findByRole('button', { name: 'Use latest values' }));
+
+        expect(title).toHaveValue('Avietės');
+        expect(screen.getByRole('button', { name: 'Remove image' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled();
+
+        await user.click(screen.getByRole('button', { name: 'Update' }));
+
+        expect(editProduct).not.toHaveBeenCalled();
+    });
+
+    it('keeps the draft and prevents saving when the product disappears from the live list', async () => {
+        const { rerender } = render(
+            <MockThemeData state={state}>
+                <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
+            </MockThemeData>
+        );
+        const title = screen.getByRole('textbox', { name: 'Title' });
+        await user.type(title, ' (draft)');
+
+        rerender(
+            <MockThemeData
+                state={{
+                    ...state,
+                    products: state.products.filter(
+                        (product) => product.group !== 'Uogienės' || product.name !== 'Avietės'
+                    ),
+                }}
+            >
+                <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
+            </MockThemeData>
+        );
+
+        await expect(screen.findByRole('alert')).resolves.toHaveTextContent('This item was renamed, moved or removed.');
+        expect(title).toHaveValue('Avietės (draft)');
+        expect(screen.getByRole('button', { name: 'Update' })).toBeDisabled();
+        expect(editProduct).not.toHaveBeenCalled();
+    });
+
+    it('keeps the draft editable after a save races with another transaction', async () => {
+        editProduct.mockResolvedValueOnce({ conflict: true });
+        render(
+            <MockThemeData state={state}>
+                <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
+            </MockThemeData>
+        );
+        const title = screen.getByRole('textbox', { name: 'Title' });
+        await user.type(title, ' (draft)');
+        await user.click(screen.getByRole('button', { name: 'Update' }));
+
+        await expect(screen.findByRole('alert')).resolves.toHaveTextContent(SchemaError.ConcurrentEdit);
+        expect(title).toHaveValue('Avietės (draft)');
+        expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('asks the user to choose another parent when their selection is removed remotely', async () => {
+        const { rerender } = render(
+            <MockThemeData state={state}>
+                <ProductBox opened group="Daržovės" name="Kopūstai" onClose={onClose} />
+            </MockThemeData>
+        );
+        await selectParentOption('Morkos');
+
+        rerender(
+            <MockThemeData
+                state={{
+                    ...state,
+                    products: state.products.map((product) =>
+                        product.group === 'Daržovės' && product.name === 'Morkos'
+                            ? { ...product, name: 'Ankstyvosios morkos' }
+                            : product
+                    ),
+                }}
+            >
+                <ProductBox opened group="Daržovės" name="Kopūstai" onClose={onClose} />
+            </MockThemeData>
+        );
+
+        const parent = await getParentProductCombobox();
+        act(() => fireEvent.click(parent));
+        await screen.findByRole('option', { name: 'Ankstyvosios morkos' });
+        await user.click(screen.getByRole('textbox', { name: 'Title' }));
+        await user.click(screen.getByRole('button', { name: 'Update' }));
+
+        await expect(screen.findByText(SchemaError.NotFound)).resolves.toBeInTheDocument();
+        expect(editProduct).not.toHaveBeenCalled();
     });
 
     it('renders with initial name', () => {
@@ -310,16 +472,8 @@ describe('<ProductBox>', () => {
 
     describe('image upload', () => {
         it('keeps the destination parent when moving a product with an expired image', async () => {
-            const move = vi.fn().mockResolvedValue(undefined);
-            const setParent = vi.fn().mockResolvedValue(undefined);
-            const setImage = vi
-                .fn()
-                .mockRejectedValueOnce(new Error(SchemaError.ImageUnavailable))
-                .mockResolvedValue(undefined);
-            vi.mocked(useMoveProduct).mockReturnValue(move);
-            vi.mocked(useSetProductParent).mockReturnValue(setParent);
-            vi.mocked(useSetProductImage).mockReturnValue(setImage);
-            render(
+            editProduct.mockResolvedValueOnce({ imageUnavailable: true });
+            const { rerender } = render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
                 </MockThemeData>
@@ -335,14 +489,33 @@ describe('<ProductBox>', () => {
             await waitFor(() => expect(submit).toBeEnabled());
             await user.click(submit);
 
-            await expect(screen.findByRole('alert')).resolves.toHaveTextContent(SchemaError.ImageUnavailable);
-            expect(move).toHaveBeenCalledExactlyOnceWith({
-                group: 'Uogienės',
-                name: 'Avietės',
-                targetGroup: 'Daržovės',
-                targetName: 'Avietės',
+            await screen.findByText(SchemaError.ImageUnavailable);
+            rerender(
+                <MockThemeData
+                    state={{
+                        ...state,
+                        products: state.products.map((product) =>
+                            product.group === 'Uogienės' && product.name === 'Avietės'
+                                ? { ...product, group: 'Daržovės', parent: 'Morkos' }
+                                : product
+                        ),
+                    }}
+                >
+                    <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
+                </MockThemeData>
+            );
+
+            expect(editProduct).toHaveBeenCalledExactlyOnceWith({
+                source: { group: 'Uogienės', name: 'Avietės' },
+                expected: { parent: '', expiryToleranceDays: 0, image: '' },
+                target: {
+                    group: 'Daržovės',
+                    name: 'Avietės',
+                    parent: 'Morkos',
+                    expiryToleranceDays: 0,
+                    image: `upload:${'a'.repeat(64)}`,
+                },
             });
-            expect(setParent).toHaveBeenCalledExactlyOnceWith({ group: 'Daržovės', name: 'Avietės', parent: 'Morkos' });
 
             await user.upload(
                 screen.getByPlaceholderText('Please choose an image'),
@@ -352,19 +525,23 @@ describe('<ProductBox>', () => {
             await waitFor(() => expect(submit).toBeEnabled());
             await user.click(submit);
 
-            expect([move.mock.calls.length, setParent.mock.calls.length]).toStrictEqual([1, 1]);
+            expect(editProduct).toHaveBeenNthCalledWith(2, {
+                source: { group: 'Daržovės', name: 'Avietės' },
+                expected: { parent: 'Morkos', expiryToleranceDays: 0, image: '' },
+                target: {
+                    group: 'Daržovės',
+                    name: 'Avietės',
+                    parent: 'Morkos',
+                    expiryToleranceDays: 0,
+                    image: `upload:${'a'.repeat(64)}`,
+                },
+            });
             expect(onClose).toHaveBeenCalledWith('Daržovės', 'Avietės');
         });
 
         it('saves other fields before an expired image error and retries only the image', async () => {
-            const setExpiry = vi.fn().mockResolvedValue(undefined);
-            const setImage = vi
-                .fn()
-                .mockRejectedValueOnce(new Error(SchemaError.ImageUnavailable))
-                .mockResolvedValue(undefined);
-            vi.mocked(useSetProductExpiryTolerance).mockReturnValue(setExpiry);
-            vi.mocked(useSetProductImage).mockReturnValue(setImage);
-            render(
+            editProduct.mockResolvedValueOnce({ imageUnavailable: true });
+            const { rerender } = render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" expiryToleranceDays={0} onClose={onClose} />
                 </MockThemeData>
@@ -380,8 +557,25 @@ describe('<ProductBox>', () => {
             await waitFor(() => expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled());
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            await expect(screen.findByRole('alert')).resolves.toHaveTextContent(SchemaError.ImageUnavailable);
-            expect(setExpiry).toHaveBeenCalledExactlyOnceWith({ group: 'Uogienės', name: 'Avietės', days: 14 });
+            await screen.findByText(SchemaError.ImageUnavailable);
+            rerender(
+                <MockThemeData
+                    state={{
+                        ...state,
+                        products: state.products.map((product) =>
+                            product.group === 'Uogienės' && product.name === 'Avietės'
+                                ? { ...product, expiryToleranceDays: 14 }
+                                : product
+                        ),
+                    }}
+                >
+                    <ProductBox opened group="Uogienės" name="Avietės" expiryToleranceDays={14} onClose={onClose} />
+                </MockThemeData>
+            );
+
+            expect(editProduct).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ target: expect.objectContaining({ expiryToleranceDays: 14 }) })
+            );
 
             await user.upload(
                 screen.getByPlaceholderText('Please choose an image'),
@@ -391,8 +585,13 @@ describe('<ProductBox>', () => {
             await waitFor(() => expect(screen.getByRole('button', { name: 'Update' })).toBeEnabled());
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(setExpiry).toHaveBeenCalledTimes(1);
-            expect(setImage).toHaveBeenCalledTimes(2);
+            expect(editProduct).toHaveBeenNthCalledWith(
+                2,
+                expect.objectContaining({
+                    expected: { parent: '', expiryToleranceDays: 14, image: '' },
+                    target: expect.objectContaining({ expiryToleranceDays: 14, image: `upload:${'a'.repeat(64)}` }),
+                })
+            );
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'Avietės');
         });
 
@@ -469,9 +668,6 @@ describe('<ProductBox>', () => {
         });
 
         it('saves removal of an existing product image', async () => {
-            const setProductImage = vi.fn().mockResolvedValue(undefined);
-            vi.mocked(useSetProductImage).mockReturnValue(setProductImage);
-
             render(
                 <MockThemeData state={state}>
                     <ProductBox
@@ -487,7 +683,11 @@ describe('<ProductBox>', () => {
             await user.click(screen.getByRole('button', { name: 'Remove image' }));
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(setProductImage).toHaveBeenCalledWith({ group: 'Uogienės', name: 'Avietės', image: '' });
+            expect(editProduct).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    target: expect.objectContaining({ group: 'Uogienės', name: 'Avietės', image: '' }),
+                })
+            );
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'Avietės');
         });
 
@@ -521,11 +721,15 @@ describe('<ProductBox>', () => {
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'Agrastai');
         });
 
-        it('allows clearing a failed image upload without creating the product a second time', async () => {
+        it('allows changing details and clearing a failed upload without creating the product a second time', async () => {
             const addProduct = vi.fn().mockResolvedValue(undefined);
             const setProductImage = vi.fn().mockRejectedValueOnce('Network Error');
+            const setParent = vi.fn().mockResolvedValue(undefined);
+            const setExpiry = vi.fn().mockResolvedValue(undefined);
             vi.mocked(useAddProduct).mockReturnValue(addProduct);
             vi.mocked(useSetProductImage).mockReturnValue(setProductImage);
+            vi.mocked(useSetProductParent).mockReturnValue(setParent);
+            vi.mocked(useSetProductExpiryTolerance).mockReturnValue(setExpiry);
 
             render(
                 <MockThemeData state={state}>
@@ -544,18 +748,25 @@ describe('<ProductBox>', () => {
             expect(addProduct).toHaveBeenCalledTimes(1);
 
             await user.click(screen.getByRole('button', { name: 'Remove image' }));
+            await selectParentOption('Braškės');
+            const expiry = screen.getByRole('textbox', { name: 'Expiry tolerance' });
+            await user.click(await getParentProductCombobox());
+            await user.click(expiry);
+            await user.clear(expiry);
+            await user.type(expiry, '14');
             await user.click(screen.getByRole('button', { name: 'Add' }));
 
             expect(addProduct).toHaveBeenCalledTimes(1);
+            expect(setParent).toHaveBeenCalledExactlyOnceWith({
+                group: 'Uogienės',
+                name: 'Agrastai',
+                parent: 'Braškės',
+            });
+            expect(setExpiry).toHaveBeenCalledExactlyOnceWith({ group: 'Uogienės', name: 'Agrastai', days: 14 });
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'Agrastai');
         });
 
-        it('sends the final identity to setProductImage after renaming', async () => {
-            const renameProduct = vi.fn().mockResolvedValue(true);
-            const setProductImage = vi.fn().mockResolvedValue(undefined);
-            vi.mocked(useRenameProduct).mockReturnValue(renameProduct);
-            vi.mocked(useSetProductImage).mockReturnValue(setProductImage);
-
+        it('submits the new name and staged image together', async () => {
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -572,11 +783,16 @@ describe('<ProductBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameProduct).toHaveBeenCalledWith({ group: 'Uogienės', name: 'Avietės', targetName: 'Agrastai' });
-            expect(setProductImage).toHaveBeenCalledWith({
-                group: 'Uogienės',
-                name: 'Agrastai',
-                image: `upload:${'a'.repeat(64)}`,
+            expect(editProduct).toHaveBeenCalledExactlyOnceWith({
+                source: { group: 'Uogienės', name: 'Avietės' },
+                expected: { parent: '', expiryToleranceDays: 0, image: '' },
+                target: {
+                    group: 'Uogienės',
+                    name: 'Agrastai',
+                    parent: '',
+                    expiryToleranceDays: 0,
+                    image: `upload:${'a'.repeat(64)}`,
+                },
             });
         });
 
@@ -729,11 +945,8 @@ describe('<ProductBox>', () => {
         });
     });
 
-    describe('calls rename product handle when updating an existing entry', () => {
-        const renameProduct = vi.fn();
-
+    describe('renaming an existing entry', () => {
         it('closes dialog without error when successfully renamed', async () => {
-            vi.mocked(useRenameProduct).mockReturnValue(renameProduct.mockResolvedValueOnce(true));
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -744,13 +957,18 @@ describe('<ProductBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Title' }), 'Agrastai');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameProduct).toHaveBeenCalledWith({ group: 'Uogienės', name: 'Avietės', targetName: 'Agrastai' });
+            expect(editProduct).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    source: { group: 'Uogienės', name: 'Avietės' },
+                    target: expect.objectContaining({ group: 'Uogienės', name: 'Agrastai' }),
+                })
+            );
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'Agrastai');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
 
         it('displays error without closing dialog when rename fails', async () => {
-            vi.mocked(useRenameProduct).mockReturnValue(renameProduct.mockRejectedValueOnce('Failed to rename'));
+            editProduct.mockRejectedValueOnce('Failed to rename');
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -761,13 +979,17 @@ describe('<ProductBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Title' }), 'Agrastai');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameProduct).toHaveBeenCalledWith({ group: 'Uogienės', name: 'Avietės', targetName: 'Agrastai' });
+            expect(editProduct).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    source: { group: 'Uogienės', name: 'Avietės' },
+                    target: expect.objectContaining({ group: 'Uogienės', name: 'Agrastai' }),
+                })
+            );
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
         });
 
         it('displays error without closing dialog when empty name field left', async () => {
-            vi.mocked(useRenameProduct).mockReturnValue(renameProduct);
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -777,13 +999,12 @@ describe('<ProductBox>', () => {
             await user.clear(screen.getByRole('textbox', { name: 'Title' }));
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameProduct).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('textbox', { name: 'Title' })).toHaveFocus();
         });
 
         it('displays error without closing dialog when name already exists', async () => {
-            vi.mocked(useRenameProduct).mockReturnValue(renameProduct);
             render(
                 <MockThemeData state={{ products: getProductsFixture() }}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -794,14 +1015,13 @@ describe('<ProductBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Title' }), 'Braškės');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameProduct).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('textbox', { name: 'Title' })).toHaveFocus();
             expect(screen.getByRole('alert')).toHaveTextContent('Name already exists');
         });
 
         it('closes without updating when name was not changed', async () => {
-            vi.mocked(useRenameProduct).mockReturnValue(renameProduct);
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -810,16 +1030,13 @@ describe('<ProductBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(renameProduct).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'Avietės');
         });
     });
 
-    describe('calls move product handle when changing entry group', () => {
-        const moveProduct = vi.fn();
-
+    describe('moving an existing entry', () => {
         it('closes dialog without error when successfully moved', async () => {
-            vi.mocked(useMoveProduct).mockReturnValue(moveProduct.mockResolvedValueOnce(true));
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -829,18 +1046,18 @@ describe('<ProductBox>', () => {
             await selectOption('Daržovės');
             await user.click(screen.getByRole('button', { name: 'Move' }));
 
-            expect(moveProduct).toHaveBeenCalledWith({
-                group: 'Uogienės',
-                name: 'Avietės',
-                targetGroup: 'Daržovės',
-                targetName: 'Avietės',
-            });
+            expect(editProduct).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    source: { group: 'Uogienės', name: 'Avietės' },
+                    target: expect.objectContaining({ group: 'Daržovės', name: 'Avietės' }),
+                })
+            );
             expect(onClose).toHaveBeenCalledWith('Daržovės', 'Avietės');
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         });
 
         it('displays error without closing dialog when move fails', async () => {
-            vi.mocked(useMoveProduct).mockReturnValue(moveProduct.mockRejectedValueOnce('Failed to move'));
+            editProduct.mockRejectedValueOnce('Failed to move');
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -850,18 +1067,17 @@ describe('<ProductBox>', () => {
             await selectOption('Daržovės');
             await user.click(screen.getByRole('button', { name: 'Move' }));
 
-            expect(moveProduct).toHaveBeenCalledWith({
-                group: 'Uogienės',
-                name: 'Avietės',
-                targetGroup: 'Daržovės',
-                targetName: 'Avietės',
-            });
+            expect(editProduct).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    source: { group: 'Uogienės', name: 'Avietės' },
+                    target: expect.objectContaining({ group: 'Daržovės', name: 'Avietės' }),
+                })
+            );
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
         });
 
         it('displays error without closing dialog when empty name field left', async () => {
-            vi.mocked(useMoveProduct).mockReturnValue(moveProduct);
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -872,13 +1088,12 @@ describe('<ProductBox>', () => {
             await user.clear(screen.getByRole('textbox', { name: 'Title' }));
             await user.click(screen.getByRole('button', { name: 'Move' }));
 
-            expect(moveProduct).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('textbox', { name: 'Title' })).toHaveFocus();
         });
 
         it('displays error without closing dialog when name already exists', async () => {
-            vi.mocked(useMoveProduct).mockReturnValue(moveProduct);
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -890,14 +1105,13 @@ describe('<ProductBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Title' }), 'Morkos');
             await user.click(screen.getByRole('button', { name: 'Move' }));
 
-            expect(moveProduct).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('textbox', { name: 'Title' })).toHaveFocus();
             expect(screen.getByRole('alert')).toHaveTextContent('Name already exists');
         });
 
         it('closes without updating when group was not changed', async () => {
-            vi.mocked(useMoveProduct).mockReturnValue(moveProduct);
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -906,7 +1120,7 @@ describe('<ProductBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(moveProduct).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
             expect(onClose).toHaveBeenCalledWith('Uogienės', 'Avietės');
         });
 
@@ -1109,9 +1323,7 @@ describe('<ProductBox>', () => {
             expect(addProduct).toHaveBeenCalledWith({ group: 'Daržovės', name: 'Morkos (Perlan)', parent: 'Morkos' });
         });
 
-        it('calls setProductParent when the parent changes on an existing product', async () => {
-            const setProductParent = vi.fn().mockResolvedValueOnce(true);
-            vi.mocked(useSetProductParent).mockReturnValue(setProductParent);
+        it('saves a new parent on an existing product', async () => {
             render(
                 <MockThemeData state={stateWithChild}>
                     <ProductBox opened group="Daržovės" name="Kopūstai" onClose={onClose} />
@@ -1121,12 +1333,14 @@ describe('<ProductBox>', () => {
             await selectParentOption('Morkos');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(setProductParent).toHaveBeenCalledWith({ group: 'Daržovės', name: 'Kopūstai', parent: 'Morkos' });
+            expect(editProduct).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    target: expect.objectContaining({ group: 'Daržovės', name: 'Kopūstai', parent: 'Morkos' }),
+                })
+            );
         });
 
-        it('does not call setProductParent when the parent is unchanged', async () => {
-            const setProductParent = vi.fn();
-            vi.mocked(useSetProductParent).mockReturnValue(setProductParent);
+        it('skips the save when the parent is unchanged', async () => {
             render(
                 <MockThemeData state={stateWithChild}>
                     <ProductBox opened group="Daržovės" name="Kopūstai" onClose={onClose} />
@@ -1135,12 +1349,10 @@ describe('<ProductBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(setProductParent).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
         });
 
         it('clears the selected parent when it is no longer valid for the newly selected category', async () => {
-            const setProductParent = vi.fn().mockResolvedValueOnce(true);
-            vi.mocked(useSetProductParent).mockReturnValue(setProductParent);
             render(
                 <MockThemeData state={stateWithChild}>
                     <ProductBox opened group="Daržovės" name="Kopūstai" parent="Morkos" onClose={onClose} />
@@ -1159,12 +1371,14 @@ describe('<ProductBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(setProductParent).toHaveBeenCalledWith({ group: 'Daržovės', name: 'Kopūstai', parent: undefined });
+            expect(editProduct).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    target: expect.objectContaining({ group: 'Daržovės', name: 'Kopūstai', parent: '' }),
+                })
+            );
         });
 
         it('clears the parent when the selection is removed and Update is clicked', async () => {
-            const setProductParent = vi.fn().mockResolvedValueOnce(true);
-            vi.mocked(useSetProductParent).mockReturnValue(setProductParent);
             render(
                 <MockThemeData state={stateWithChild}>
                     <ProductBox opened group="Daržovės" name="Kopūstai" parent="Morkos" onClose={onClose} />
@@ -1179,12 +1393,14 @@ describe('<ProductBox>', () => {
 
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(setProductParent).toHaveBeenCalledWith({ group: 'Daržovės', name: 'Kopūstai', parent: undefined });
+            expect(editProduct).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    target: expect.objectContaining({ group: 'Daržovės', name: 'Kopūstai', parent: '' }),
+                })
+            );
         });
 
         it('blocks a category change for a product that has children', async () => {
-            const moveProduct = vi.fn();
-            vi.mocked(useMoveProduct).mockReturnValue(moveProduct);
             render(
                 <MockThemeData state={stateWithChild}>
                     <ProductBox opened group="Daržovės" name="Morkos" onClose={onClose} />
@@ -1194,7 +1410,7 @@ describe('<ProductBox>', () => {
             await selectOption('Uogienės');
             await user.click(screen.getByRole('button', { name: 'Move' }));
 
-            expect(moveProduct).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('combobox', { name: 'Category' })).toHaveAttribute('aria-invalid', 'true');
         });
@@ -1202,9 +1418,6 @@ describe('<ProductBox>', () => {
 
     describe('schema errors', () => {
         it('rejects an invalid expiry tolerance before saving', async () => {
-            const setProductExpiryTolerance = vi.fn();
-            vi.mocked(useSetProductExpiryTolerance).mockReturnValue(setProductExpiryTolerance);
-
             render(
                 <MockThemeData state={state}>
                     <ProductBox opened group="Uogienės" name="Avietės" onClose={onClose} />
@@ -1216,7 +1429,7 @@ describe('<ProductBox>', () => {
             await user.type(screen.getByRole('textbox', { name: 'Expiry tolerance' }), 'tomorrow');
             await user.click(screen.getByRole('button', { name: 'Update' }));
 
-            expect(setProductExpiryTolerance).not.toHaveBeenCalled();
+            expect(editProduct).not.toHaveBeenCalled();
             expect(onClose).not.toHaveBeenCalled();
             expect(screen.getByRole('textbox', { name: 'Expiry tolerance' })).toHaveAttribute('aria-invalid', 'true');
             expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid expiry tolerance');
@@ -1388,7 +1601,11 @@ describe('<ProductBox>', () => {
             await user.type(within(groupDialog).getByRole('textbox', { name: 'Category name' }), 'Konservai');
             await user.click(within(groupDialog).getByRole('button', { name: 'Add' }));
 
-            expect(updateGroup).toHaveBeenCalledWith({ group: 'Konservai', annual: true, review: false, image: '' });
+            expect(updateGroup).toHaveBeenCalledWith(
+                { group: 'Konservai', annual: true, review: false, image: '' },
+                undefined,
+                null
+            );
 
             await user.type(screen.getByRole('textbox', { name: 'Title' }), 'Uogienė');
             await user.click(screen.getByRole('button', { name: 'Add' }));
