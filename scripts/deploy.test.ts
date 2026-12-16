@@ -15,7 +15,6 @@ const requiredFiles = [
     'docker/backup/Dockerfile',
     'scripts/backup/run.sh',
     'scripts/backup/scheduler.sh',
-    'scripts/migrate-catalog.ts',
     'docker/compose.yaml',
     'docker/nginx.conf.template',
     'docker/maintenance.html',
@@ -123,14 +122,11 @@ describe('deploy previous slot cleanup', () => {
         missingMongoSecret = false,
         failCatalogReadiness = false,
         migration: {
-            state?: string;
-            failCheck?: boolean;
-            failApply?: boolean;
-            failRestore?: boolean;
             gateway?: string;
             blueVersion?: string;
             greenVersion?: string;
             blueRunning?: boolean;
+            failSchema?: boolean;
         } = {}
     ) {
         const scripts: string[] = [];
@@ -140,20 +136,8 @@ describe('deploy previous slot cleanup', () => {
             }
             const script = String(options?.input);
             scripts.push(script);
-            if (script.includes('/app/migrate-catalog.mjs check')) {
-                if (migration.failCheck) {
-                    throw new Error('Unsupported catalog version');
-                }
-                return `${migration.state ?? 'current'}\n`;
-            }
-            if (script.includes('/app/migrate-catalog.mjs apply') && migration.failApply) {
-                throw new Error('Migration failed');
-            }
-            if (script.includes('cat .deploy/nginx/default.conf')) {
-                return 'server { location / { proxy_pass http://rusys-app-blue:3000; } }\n';
-            }
-            if (script.includes('The gateway did not serve a successful response.') && migration.failRestore) {
-                throw new Error('Gateway restore timed out');
+            if (script.includes('schemaMigrations') && migration.failSchema) {
+                throw new Error('The database catalog schema is incompatible with the application.');
             }
             if (script.includes('app.catalogSchemaVersion')) {
                 return script.includes('rusys-app-blue')
@@ -222,102 +206,45 @@ describe('deploy previous slot cleanup', () => {
         return mockRemote('17\n19\n', failDrain, 'green', true, false, false, 0, false, false, migration);
     }
 
-    it('drains and stops both application slots before changing the catalog', async () => {
-        const scripts = mockMigration({ state: 'pending' });
+    it('recovers a preexisting maintenance window after draining and checking readiness', async () => {
+        const scripts = mockMigration({ gateway: 'failed:blue' });
 
         await deployment();
 
-        const check = scripts.findIndex((script) => script.includes('/app/migrate-catalog.mjs check'));
         const maintenance = scripts.findIndex((script) =>
             script.includes('# rusys-catalog-maintenance: updating:blue')
         );
         const drain = scripts.findIndex((script) => script.includes('remaining=$('));
         const stop = scripts.findIndex((script) => script.includes('stop rusys-app-blue rusys-app-green'));
-        const migrate = scripts.findIndex((script) => script.includes('/app/migrate-catalog.mjs apply'));
         const start = scripts.findIndex((script) => script.includes('--force-recreate rusys-app-green'));
-        const release = scripts.findIndex(
-            (script) => script.includes('default.conf.next') && script.includes('proxy_pass http://$backend')
+        const ready = scripts.findIndex(
+            (script) => script.includes('/api/health/ready') && script.includes("docker exec 'rusys-app-green'")
         );
-
-        expect(check >= 0 && check < maintenance).toBe(true);
-        expect(scripts[maintenance]).toContain('return 503;');
-        expect(scripts[maintenance]).not.toContain('proxy_pass');
-        expect(scripts.some((script) => script.includes('<h1>Updating</h1>'))).toBe(true);
+        const cutover = scripts.findIndex((script) => script.includes('set $backend rusys-app-green:3000'));
         expect(drain).toBeGreaterThan(maintenance);
         expect(stop).toBeGreaterThan(drain);
-        expect(migrate).toBeGreaterThan(stop);
-        expect(start).toBeGreaterThan(migrate);
-        expect(release).toBeGreaterThan(start);
+        expect(start).toBeGreaterThan(stop);
+        expect(ready).toBeGreaterThan(start);
+        expect(cutover).toBeGreaterThan(ready);
     });
 
-    it('shows the failed update page without restarting either slot after a migration error', async () => {
-        const scripts = mockMigration({ state: 'pending', failApply: true });
+    it('keeps maintenance active if old workers do not drain', async () => {
+        const scripts = mockMigration({ gateway: 'failed:blue' }, true);
         mockFailedDeploy();
-
         await expect(deployment()).rejects.toThrow('Deployment exited');
-
-        expect(scripts.some((script) => script.includes('<h1>Update failed</h1>'))).toBe(true);
         expect(scripts.some((script) => script.includes('# rusys-catalog-maintenance: failed:blue'))).toBe(true);
-        expect(scripts.some((script) => script.includes('--force-recreate rusys-app-green'))).toBe(false);
-        expect(scripts.some((script) => script.includes('proxy_pass http://$backend'))).toBe(false);
-    });
-
-    it('restores the original route when a fresh maintenance window cannot drain', async () => {
-        const scripts = mockMigration({ state: 'pending' }, true);
-        mockFailedDeploy();
-
-        await expect(deployment()).rejects.toThrow('Deployment exited');
-
-        const drain = scripts.findIndex((script) => script.includes('remaining=$('));
-        const restore = scripts.findIndex((script) => script.includes('proxy_pass http://rusys-app-blue:3000'));
-
-        expect(restore).toBeGreaterThan(drain);
-        expect(scripts.some((script) => script.includes('# rusys-catalog-maintenance: failed:blue'))).toBe(false);
-        expect(scripts.some((script) => script.includes('/app/migrate-catalog.mjs apply'))).toBe(false);
         expect(scripts.some((script) => script.includes('stop rusys-app-'))).toBe(false);
     });
 
-    it.each([
-        { gateway: 'failed:blue', shouldRestore: false },
-        { failRestore: true, shouldRestore: true },
-    ])(
-        'keeps maintenance active when draining fails and routing cannot resume with %j',
-        async ({ shouldRestore, ...migration }) => {
-            const scripts = mockMigration({ state: 'pending', ...migration }, true);
-            mockFailedDeploy();
-
-            await expect(deployment()).rejects.toThrow('Deployment exited');
-
-            expect(scripts.some((script) => script.includes('# rusys-catalog-maintenance: failed:blue'))).toBe(true);
-            expect(scripts.some((script) => script.includes('proxy_pass http://rusys-app-blue:3000'))).toBe(
-                shouldRestore
-            );
-            expect(scripts.some((script) => script.includes('/app/migrate-catalog.mjs apply'))).toBe(false);
-        }
-    );
-
-    it('resumes maintenance after the schema was already migrated', async () => {
-        const scripts = mockMigration({ gateway: 'failed:blue', state: 'current' });
-
-        await deployment();
-
-        expect(scripts.some((script) => script.includes('# rusys-catalog-maintenance: updating:blue'))).toBe(true);
-        expect(scripts.some((script) => script.includes('/app/migrate-catalog.mjs apply'))).toBe(false);
-        expect(scripts.some((script) => script.includes('set $backend rusys-app-green:3000'))).toBe(true);
+    it('keeps maintenance active if the candidate is not ready', async () => {
+        const scripts = mockRemote('17\n19\n', false, 'green', true, false, false, 0, false, true, {
+            gateway: 'failed:blue',
+        });
+        mockFailedDeploy();
+        await expect(deployment()).rejects.toThrow('Deployment exited');
+        expect(scripts.some((script) => script.includes('# rusys-catalog-maintenance: failed:blue'))).toBe(true);
+        expect(scripts.some((script) => script.includes('set $backend rusys-app-green:3000'))).toBe(false);
     });
-
-    it.each([{ failCheck: true }, { state: 'unknown' }])(
-        'preserves existing traffic when schema preflight fails with %j',
-        async (migration) => {
-            const scripts = mockMigration(migration);
-            mockFailedDeploy();
-
-            await expect(deployment()).rejects.toThrow('Deployment exited');
-
-            expect(scripts.some((script) => script.includes('default.conf.next'))).toBe(false);
-            expect(scripts.some((script) => script.includes('stop rusys-app-'))).toBe(false);
-        }
-    );
 
     it.each([
         {
@@ -329,10 +256,9 @@ describe('deploy previous slot cleanup', () => {
         },
         {
             gateway: 'green',
-            blueVersion: '1',
-            greenVersion: '1',
-            state: 'pending',
-            message: 'The previous application cannot use the current catalog schema.',
+            blueVersion: '',
+            greenVersion: '',
+            message: 'The previous application uses an incompatible catalog schema.',
         },
         {
             gateway: 'failed:blue',
@@ -365,14 +291,11 @@ describe('deploy previous slot cleanup', () => {
         }
     );
 
-    it('checks the previous container schema and readiness before a compatible rollback', async () => {
+    it('checks the previous container readiness before a compatible rollback', async () => {
         const scripts = mockMigration({ gateway: 'green', blueVersion: '1', greenVersion: '1', blueRunning: false });
 
         await rollback({ serverUser: 'deploy', serverHost: 'example.test', remotePath: '/srv/rusys' }).closeBundle();
 
-        const check = scripts.findIndex((script) =>
-            script.includes('docker exec rusys-app-blue node /app/migrate-catalog.mjs check')
-        );
         const ready = scripts.findIndex(
             (script) => script.includes('/api/health/ready') && script.includes("docker exec 'rusys-app-blue'")
         );
@@ -383,10 +306,54 @@ describe('deploy previous slot cleanup', () => {
         );
 
         expect(start).toBeGreaterThan(label);
-        expect(check).toBeGreaterThan(start);
-        expect(ready).toBeGreaterThan(check);
+        expect(ready).toBeGreaterThan(start);
         expect(cutover).toBeGreaterThan(ready);
         expect(scripts.some((script) => script.includes('rmdir .deploy/deploy.lock'))).toBe(true);
+    });
+
+    it('deploys to blue when green is active', async () => {
+        const scripts = mockMigration({ gateway: 'green' });
+        await deployment();
+        expect(scripts.some((script) => script.includes('--force-recreate rusys-app-blue'))).toBe(true);
+        expect(scripts.some((script) => script.includes('set $backend rusys-app-blue:3000'))).toBe(true);
+    });
+
+    it('refuses an unrecognized gateway configuration', async () => {
+        const scripts = mockMigration({ gateway: 'failed:unknown' });
+        mockFailedDeploy();
+        await expect(deployment()).rejects.toThrow('Deployment exited');
+        expect(scripts.some((script) => script.includes('--force-recreate rusys-app-'))).toBe(false);
+    });
+
+    it('rolls back to green when blue is active and both schema labels match', async () => {
+        const scripts = mockMigration({ gateway: 'blue', blueVersion: '2', greenVersion: '2' });
+        await rollback({ serverUser: 'deploy', serverHost: 'example.test', remotePath: '/srv/rusys' }).closeBundle();
+        expect(scripts.some((script) => script.includes('set $backend rusys-app-green:3000'))).toBe(true);
+    });
+
+    it('does not switch traffic when the database schema marker is incompatible', async () => {
+        const scripts = mockMigration({ failSchema: true });
+        mockFailedDeploy();
+        await expect(deployment()).rejects.toThrow('Deployment exited');
+        expect(scripts.some((script) => script.includes('schemaMigrations'))).toBe(true);
+        expect(scripts.some((script) => script.includes('default.conf.next'))).toBe(false);
+    });
+
+    it('does not roll back an already running slot when the database marker is incompatible', async () => {
+        const scripts = mockMigration({ gateway: 'green', blueVersion: '2', greenVersion: '2', failSchema: true });
+        const previous = process.exitCode;
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await rollback({
+                serverUser: 'deploy',
+                serverHost: 'example.test',
+                remotePath: '/srv/rusys',
+            }).closeBundle();
+            expect(process.exitCode).toBe(1);
+            expect(scripts.some((script) => script.includes('default.conf.next'))).toBe(false);
+        } finally {
+            process.exitCode = previous;
+        }
     });
 
     it('checks the candidate catalog over loopback before switching traffic', async () => {
@@ -415,7 +382,9 @@ describe('deploy previous slot cleanup', () => {
 
         await deployment();
 
-        const probe = scripts.find((script) => script.includes("docker exec 'rusys-app-green' node -e"))!;
+        const probe = scripts.find(
+            (script) => script.includes("docker exec 'rusys-app-green' node -e") && script.includes('/api/health/ready')
+        )!;
         const command = probe.slice(probe.indexOf('node -e '), probe.indexOf(' >/dev/null'));
         const bootstrap =
             'globalThis.fetch = async () => new Response(process.env.RUSYS_TEST_PROBE_BODY, { status: Number(process.env.RUSYS_TEST_PROBE_STATUS) });';

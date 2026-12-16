@@ -9,6 +9,7 @@ import type { Db, WithId } from 'mongodb';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
 import { GET as readCatalogReadiness } from '~/app/api/health/ready/route';
+import { CATALOG_SCHEMA_VERSION } from '~/common/catalog';
 import { SchemaError, type Product, type Variant } from '~/schema';
 import { exportArchive, importArchive } from '~/server/actions/archive';
 import { editProductAction } from '~/server/actions/editProduct';
@@ -38,7 +39,7 @@ import {
     reorderVariantsAction,
     updateVariantAction,
 } from '~/server/actions/variants';
-import { convertLegacyCatalog, migrateCatalog } from '~/server/catalogMigration';
+import { convertLegacyCatalog } from '~/server/catalogMigration';
 import { importEverything } from '~/server/data/import';
 import { productDisplayStages, type StoredProduct } from '~/server/data/productStorage';
 import { $clients, $dbs, db, getClient } from '~/server/db';
@@ -74,7 +75,12 @@ describe('catalog integrity with MongoDB', () => {
         uri = mongo.getUri();
         vi.stubEnv('DB', uri);
         vi.stubEnv('DB_NAME', dbName);
-        await migrateCatalog((await getClient(uri)).db(dbName));
+        await (
+            await getClient(uri)
+        )
+            .db(dbName)
+            .collection<{ _id: string; version: number }>('schemaMigrations')
+            .insertOne({ _id: 'catalog', version: CATALOG_SCHEMA_VERSION });
         database = await db();
         imageDirectory.path = await mkdtemp(path.join(tmpdir(), 'rusys-import-test-'));
     }, 120_000);
