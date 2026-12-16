@@ -1,6 +1,7 @@
 import { MongoClient, type ClientSession, type Db } from 'mongodb';
 
 import { CATALOG_SCHEMA_VERSION } from '~/common/catalog';
+import { assertCatalogSchema } from '~/server/catalogMigration';
 import { $clients, $dbs, createMissingIndexes, db, getClient, withinTransaction } from '~/server/db';
 import { FakeMongo } from '../../vitest/fakeDb';
 
@@ -76,6 +77,20 @@ describe('db', () => {
         expect(createIndexes).toHaveBeenCalledWith(
             expect.arrayContaining([expect.objectContaining({ name: 'group_id_name', unique: true })])
         );
+    });
+
+    it.each([-1, 1.5, CATALOG_SCHEMA_VERSION + 1, '2'])(
+        'rejects unsupported catalog schema version %s',
+        async (version) => {
+            findOne.mockResolvedValueOnce({ _id: 'catalog', version });
+            await expect(assertCatalogSchema(database)).rejects.toThrow('Unsupported catalog schema version');
+            expect(createIndexes).not.toHaveBeenCalled();
+        }
+    );
+
+    it('rejects an older catalog schema', async () => {
+        findOne.mockResolvedValueOnce({ _id: 'catalog', version: CATALOG_SCHEMA_VERSION - 1 });
+        await expect(assertCatalogSchema(database)).rejects.toThrow('Catalog schema migration is pending');
     });
 
     it('does not cache a failed connection', async () => {

@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 
 import { ToolbarFilter } from '~/components/toolbar/ToolbarFilter';
 import { ToolbarMenu } from '~/components/toolbar/ToolbarMenu';

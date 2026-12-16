@@ -1,7 +1,7 @@
 import { MockData } from '@tests/MockData';
 import { MockTheme } from '@tests/MockTheme';
 
-import React from 'react';
+import type React from 'react';
 
 export function MockThemeData({
     theme,

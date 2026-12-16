@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { connection } from 'next/server';
-import React from 'react';
+import type React from 'react';
 
 import { DEV_CLIENT_ID, isDevMode } from '~/common/utils/dev';
 import { NextApp } from '~/components/app/NextApp';

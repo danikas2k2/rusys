@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 
 import pwaAssets from './pwa-assets.json';
 

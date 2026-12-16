@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { MockThemeActive } from '@tests/MockThemeActive';
 
-import React from 'react';
+import type React from 'react';
 
 import { ActiveImportBox } from '~/features/dialogs/ActiveImportBox';
 import { ImportBox } from '~/features/dialogs/ImportBox';

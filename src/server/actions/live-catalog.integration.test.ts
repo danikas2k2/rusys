@@ -1,6 +1,7 @@
 import type { Db } from 'mongodb';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
+import { CATALOG_SCHEMA_VERSION } from '~/common/catalog';
 import { renameGroupAction, updateGroupAction } from '~/server/actions/groups';
 import {
     getProductHistory,
@@ -9,7 +10,7 @@ import {
     transferAmountsAction,
 } from '~/server/actions/products';
 import { deleteVariantAction, renameVariantAction, updateVariantAction } from '~/server/actions/variants';
-import { convertLegacyCatalog, migrateCatalog } from '~/server/catalogMigration';
+import { convertLegacyCatalog } from '~/server/catalogMigration';
 import { $clients, $dbs, db, getClient } from '~/server/db';
 
 vi.mock(import('~/server/auth/session'), () => {
@@ -38,7 +39,12 @@ describe('live catalog with MongoDB', () => {
         uri = mongo.getUri();
         vi.stubEnv('DB', uri);
         vi.stubEnv('DB_NAME', dbName);
-        await migrateCatalog((await getClient(uri)).db(dbName));
+        await (
+            await getClient(uri)
+        )
+            .db(dbName)
+            .collection<{ _id: string; version: number }>('schemaMigrations')
+            .insertOne({ _id: 'catalog', version: CATALOG_SCHEMA_VERSION });
         database = await db();
     }, 120_000);
 

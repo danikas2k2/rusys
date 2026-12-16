@@ -1,5 +1,6 @@
 import { NavLink } from '@mantine/core';
-import React, { useCallback } from 'react';
+import type React from 'react';
+import { useCallback } from 'react';
 
 import { ImportIcon } from '@icons';
 

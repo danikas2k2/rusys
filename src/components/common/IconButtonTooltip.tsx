@@ -1,6 +1,7 @@
 import { Tooltip, type TooltipProps } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import React, { useState } from 'react';
+import type React from 'react';
+import { useState } from 'react';
 
 interface IconButtonTooltipProps {
     children: React.ReactElement;

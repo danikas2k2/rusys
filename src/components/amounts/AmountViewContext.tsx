@@ -1,5 +1,6 @@
 import { noop } from 'lodash';
-import React, { createContext, use, useCallback, useSyncExternalStore } from 'react';
+import type React from 'react';
+import { createContext, use, useCallback, useSyncExternalStore } from 'react';
 
 import { trackFaroEvent } from '~/lib/observability/faro';
 

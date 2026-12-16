@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 
-import React, { StrictMode } from 'react';
+import type React from 'react';
+import { StrictMode } from 'react';
 
 import { useDialogTracking, useFormTracking } from '~/components/common/useUsageTracking';
 import { trackFaroEvent } from '~/lib/observability/faro';

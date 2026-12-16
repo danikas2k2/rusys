@@ -1,5 +1,6 @@
 import { Modal, type ModalProps } from '@mantine/core';
-import React, { useEffect, useRef } from 'react';
+import type React from 'react';
+import { useEffect, useRef } from 'react';
 
 import { DiscardChangesDialog } from '~/components/common/DiscardChangesDialog';
 import { useConfirmClose } from '~/lib/hooks/useConfirmClose';

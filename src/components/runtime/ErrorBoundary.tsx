@@ -1,5 +1,5 @@
 import { Button, Stack } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 import { ErrorBoundary as ReactErrorBoundary, type FallbackProps } from 'react-error-boundary';
 
 import { Label } from '~/components/common/Label';

@@ -3,7 +3,7 @@ import { mockEnv } from '@tests/mockEnv';
 import { MockThemeData } from '@tests/MockThemeData';
 
 import { GoogleOAuthProvider } from '@react-oauth/google';
-import React from 'react';
+import type React from 'react';
 
 import { isDevMode } from '~/common/utils/dev';
 import { App } from '~/components/app/App';

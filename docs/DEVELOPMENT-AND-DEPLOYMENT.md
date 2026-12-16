@@ -13,18 +13,21 @@ pnpm dev
 Local configuration is read from `.env.local`. Set `PORT=3021` for `http://localhost:3021` and `DB` to a MongoDB
 connection URI. Use a replica set for stock transactions. Keep credentials out of Git.
 
-When updating an existing local catalog, stop the development server and check the schema using the database selected by
-the `DB` URI in `.env.local`.
+The application requires a database with the current catalog schema. A database with an older schema is rejected;
+restore the migration tooling from Git history to upgrade it before use.
 
-```sh
-pnpm exec dotenv -e .env.local -- node --import tsx scripts/migrate-catalog.ts check
+For a verified brand-new empty database, connect with `mongosh` to the intended database and initialize its marker
+before starting the application. Stop all writers while initializing. This command refuses databases with existing
+collections:
+
+```js
+(() => {
+    if (db.getCollectionNames().some((name) => !name.startsWith('system.'))) throw new Error('Database is not empty');
+    db.schemaMigrations.insertOne({ _id: 'catalog', version: 2 });
+})();
 ```
 
-If the result is `pending`, apply the migration before starting the development server again.
-
-```sh
-pnpm exec dotenv -e .env.local -- node --import tsx scripts/migrate-catalog.ts apply
-```
+Never mark existing data as current: use the historical migration tooling to upgrade an older catalog.
 
 | Command              | Purpose                                          |
 | -------------------- | ------------------------------------------------ |
@@ -86,7 +89,7 @@ The production image is built from [docker/Dockerfile](../docker/Dockerfile).
 [docker/compose.yaml](../docker/compose.yaml) defines a MongoDB replica set, blue and green application containers, an
 Nginx gateway, and separate Alloy services for monitoring and traces. Both application containers share the MongoDB
 service and image directory. The Docker build uses BuildKit cache mounts for the pnpm store and Turbopack cache. The
-runtime image contains the standalone Next.js server, static files, public assets, and the catalog migration command.
+runtime image contains the standalone Next.js server, static files, and public assets.
 
 Create `.env.deploy.local` on the workstation:
 
@@ -104,23 +107,14 @@ the Compose `.env`, and a running `rusys-gateway`.
 pnpm deploy
 ```
 
-The command runs `pnpm check`, uploads the build sources, and builds the inactive slot. The candidate image checks the
-stored catalog schema before the deployment switches traffic. When the schema is current, the script waits for the
-candidate's health check and loopback readiness endpoint, switches the gateway, and stops the previous container after
-the old Nginx workers exit. The gateway blocks external access to the readiness endpoint. If the worker drain exceeds
-six minutes, the script reports failure and leaves the previous container running.
+The command runs `pnpm check`, uploads the build sources, and builds the inactive slot. The candidate starts and checks
+the stored catalog schema through its loopback readiness endpoint before the deployment switches traffic. The gateway
+blocks external access to the readiness endpoint. After switching, the script stops the previous container when old
+Nginx workers exit. If worker drain exceeds six minutes, deployment reports failure and leaves the previous container
+running.
 
-When the candidate requires a catalog migration, the gateway serves an uncached **Updating** screen and rejects
-application requests. The script waits for the old Nginx workers to exit and stops both application containers before
-running the migration. It starts the candidate and resumes traffic after migration and readiness succeed. The
-maintenance screen checks the gateway regularly and reloads when the status changes. Tabs already displaying the old
-application see the maintenance screen on navigation or reload.
-
-If the first maintenance attempt cannot drain the old workers, the script attempts to restore the original route and
-leaves both containers as they were. A migration failure or an interruption that leaves the gateway in maintenance keeps
-application traffic blocked. A caught failure displays **Update failed**. After diagnosing the error, run
-`pnpm deploy:run` again to resume the window. The candidate checks the stored schema again, so a retry after the
-migration committed skips the migration and proceeds to startup and readiness.
+If a previous deployment left the gateway in maintenance, deployment keeps traffic blocked, drains old workers and stops
+both slots before starting the candidate. A readiness failure keeps the maintenance page active.
 
 ### Monitoring integrations
 

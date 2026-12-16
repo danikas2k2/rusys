@@ -1,5 +1,6 @@
 import { Table } from '@mantine/core';
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { useActiveRow, type ActiveContentData } from '~/components/runtime/ActiveContentContext';
 import { useSwipePanelDragApi, useSwipePanelWidth } from '~/components/runtime/SwipeControlsContext';

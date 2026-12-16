@@ -3,7 +3,7 @@ import user from '@testing-library/user-event';
 import { getGroupsFixture } from '@tests/fixtures';
 import { MockApp } from '@tests/MockApp';
 
-import React from 'react';
+import type React from 'react';
 
 import { GroupBox } from '~/features/groups/GroupBox';
 import { useRenameGroup } from '~/features/groups/hooks/useRenameGroup';

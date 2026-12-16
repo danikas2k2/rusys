@@ -1,6 +1,7 @@
 import { renderHook } from '@testing-library/react';
 
-import React, { use } from 'react';
+import type React from 'react';
+import { use } from 'react';
 
 import { LocaleContext, SetLocaleContext } from '~/components/runtime/LocaleContext';
 

@@ -3,7 +3,7 @@ import user from '@testing-library/user-event';
 import { getGroupsFixture, getVariantsFixture } from '@tests/fixtures';
 import { MockPage } from '@tests/MockPage';
 
-import React from 'react';
+import type React from 'react';
 
 import { ImportBox } from '~/features/dialogs/ImportBox';
 import { useImportHandler } from '~/lib/hooks/useImportHandler';

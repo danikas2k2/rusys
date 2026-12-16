@@ -52,3 +52,11 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 ## Finish
 - Continue until the agreed change is implemented and adequately verified, or a material decision, technical, or permission blocker is reached. Do not stop just because some files were modified or a first attempt failed.
 - Briefly report what changed; list the checks actually run, their results (including coverage comparison when applicable), and any remaining risks, failures, or blocked checks. When delegation or independent review was used or required but unavailable, briefly report the outcome and unresolved findings. Never claim an unrun check passed or an unperformed review occurred.
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

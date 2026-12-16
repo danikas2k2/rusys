@@ -1,6 +1,7 @@
 import { TextInput } from '@mantine/core';
 import { useDebouncedCallback } from '@mantine/hooks';
-import React, { useCallback, useEffect, useRef } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { ClearFilterIcon } from '~/components/toolbar/ClearFilterIcon';
 import { useQuickFilter } from '~/features/filters/QuickFilterContext';

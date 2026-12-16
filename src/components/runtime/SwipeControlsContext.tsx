@@ -1,5 +1,6 @@
 import { noop } from 'lodash';
-import React, { createContext, use, useRef, useState } from 'react';
+import type React from 'react';
+import { createContext, use, useRef, useState } from 'react';
 
 export const SwipeControlsContext = createContext<[number, (width: number) => void]>([0, noop]);
 

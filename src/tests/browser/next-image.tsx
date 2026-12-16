@@ -1,4 +1,4 @@
-import React from 'react';
+import type React from 'react';
 
 export default function Image(
     props: React.ComponentProps<'img'> & {

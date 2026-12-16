@@ -3,7 +3,7 @@ import { getGroupsFixture, getProductsFixture } from '@tests/fixtures';
 import { MockData } from '@tests/MockData';
 import { MockTheme } from '@tests/MockTheme';
 
-import React from 'react';
+import type React from 'react';
 
 import { useGroupFilter } from '~/features/filters/GroupFilterContext';
 import { useQuickFilterPredicate } from '~/features/filters/hooks/useQuickFilterPredicate';

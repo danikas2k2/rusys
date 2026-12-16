@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import user from '@testing-library/user-event';
 import { MockApp } from '@tests/MockApp';
 
-import React from 'react';
+import type React from 'react';
 
 import { useSetVariantImage } from '~/features/products/hooks/useSetVariantImage';
 import { VariantImagePicker } from '~/features/products/VariantImagePicker';

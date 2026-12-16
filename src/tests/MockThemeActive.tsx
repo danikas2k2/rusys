@@ -2,7 +2,7 @@ import { MockActiveContent } from '@tests/MockActiveContent';
 import { MockTheme } from '@tests/MockTheme';
 
 import { type MantineThemeOverride } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 
 import type { ActiveContent } from '~/components/runtime/ActiveContentContext';
 

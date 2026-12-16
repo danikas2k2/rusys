@@ -1,7 +1,8 @@
 import { ColorSchemeScript } from '@mantine/core';
 import type { Metadata, Viewport } from 'next';
 import { Noto_Color_Emoji, Noto_Sans, Noto_Sans_Display, Noto_Sans_Mono } from 'next/font/google';
-import React, { type PropsWithChildren } from 'react';
+import type React from 'react';
+import { type PropsWithChildren } from 'react';
 
 import { ServiceWorkerRegistration } from '~/components/app/ServiceWorker/Registration';
 import { translate } from '~/lib/translate';

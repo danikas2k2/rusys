@@ -1,5 +1,5 @@
 import { Group, type ComboboxItem } from '@mantine/core';
-import React from 'react';
+import type React from 'react';
 
 import { ProductAvatar } from '~/features/products/ProductAvatar';
 

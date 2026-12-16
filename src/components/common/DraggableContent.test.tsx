@@ -4,7 +4,7 @@ import { MockTheme } from '@tests/MockTheme';
 import { type UniqueIdentifier } from '@dnd-kit/core';
 import { restrictToParentElement, restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
-import React from 'react';
+import type React from 'react';
 
 import { DraggableContent } from './DraggableContent';
 

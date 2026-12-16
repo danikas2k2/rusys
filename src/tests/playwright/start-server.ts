@@ -7,7 +7,7 @@ import path from 'node:path';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
-import { migrateCatalog } from '~/server/catalogMigration';
+import { CATALOG_SCHEMA_VERSION } from '~/common/catalog';
 
 async function main() {
     // Never load .env.local here: the app process receives an explicit temporary DB URI.
@@ -19,7 +19,10 @@ async function main() {
     const dbName = 'rusys_playwright';
     const client = await MongoClient.connect(mongo.getUri());
     try {
-        await migrateCatalog(client.db(dbName));
+        await client.db(dbName).collection<{ _id: string; version: number }>('schemaMigrations').insertOne({
+            _id: 'catalog',
+            version: CATALOG_SCHEMA_VERSION,
+        });
     } finally {
         await client.close();
     }

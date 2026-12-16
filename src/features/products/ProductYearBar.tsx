@@ -1,5 +1,6 @@
 import { ActionIcon, Group, Menu, SegmentedControl, Stack } from '@mantine/core';
-import React, { startTransition, useCallback, useMemo } from 'react';
+import type React from 'react';
+import { startTransition, useCallback, useMemo } from 'react';
 
 import { HistoryTabIcon, PencilIcon, RecycledIcon } from '@icons';
 
