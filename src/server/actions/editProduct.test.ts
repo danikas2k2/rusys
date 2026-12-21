@@ -1,6 +1,7 @@
 import { SchemaError } from '~/schema';
 import { editProductAction } from '~/server/actions/editProduct';
 import { requireSession } from '~/server/auth/session';
+import { CATALOG_CHANGES_COLLECTION } from '~/server/data/catalogChanges';
 import { classifyImage, deleteImages, saveImage } from '~/server/data/images';
 import { db } from '~/server/db';
 
@@ -65,9 +66,10 @@ describe('editProductAction', () => {
         });
 
         expect(deleteImages).not.toHaveBeenCalled();
+        await expect((await db()).collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(0);
     });
 
-    it('moves a product together with its parent and expiry settings', async () => {
+    it('moves a product together with its parent and expiry settings and emits one event', async () => {
         const database = await db();
         const { insertedId: parentId } = await database
             .collection('products')
@@ -91,6 +93,9 @@ describe('editProductAction', () => {
             image,
             photo,
         });
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).find().toArray()).resolves.toMatchObject([
+            { actor: { name: 'Asta' }, detail: { kind: 'product-updated', name: target.name } },
+        ]);
     });
 
     it('rejects a move into a missing group', async () => {
@@ -123,6 +128,7 @@ describe('editProductAction', () => {
 
         expect(after).toHaveLength(2);
         expect(after.every((record) => record.expiryToleranceDays === undefined)).toBe(true);
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(0);
     });
 
     it('sets and clears the selected parent by ID after its name changed', async () => {
@@ -199,5 +205,6 @@ describe('editProductAction', () => {
                 .collection('products')
                 .findOne({ groupId: target.group === source.group ? sourceGroupId : targetGroupId, name: target.name })
         ).resolves.toBeNull();
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(0);
     });
 });

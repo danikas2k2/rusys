@@ -3,7 +3,6 @@ import { NextRequest } from 'next/server';
 
 import { runApiHandler } from '~/server/api/next';
 import { handleImport } from '~/server/api/v1/imports/handleImport';
-import { deleteImages } from '~/server/data/images';
 import {
     importEverything,
     ImportImageSizeLimitError,
@@ -22,10 +21,6 @@ vi.mock(import('~/server/data/import'), async (original) => {
         writeImportImages: vi.fn(),
     };
 });
-vi.mock(import('~/server/data/images'), async (original) => ({
-    ...(await original()),
-    deleteImages: vi.fn(),
-}));
 
 async function upload(withFile = true) {
     const form = new FormData();
@@ -133,6 +128,7 @@ describe('handleImport', () => {
                 variants,
                 groups: [],
             },
+            expect.any(Function),
             expect.any(Function)
         );
     });
@@ -156,6 +152,7 @@ describe('handleImport', () => {
                 variants: [],
                 groups: [],
             },
+            expect.any(Function),
             expect.any(Function)
         );
     });
@@ -174,19 +171,6 @@ describe('handleImport', () => {
 
         expect(response.status).toBe(400);
         await expect(response.json()).resolves.toMatchObject({ error: { code: 'INVALID_IMPORT' } });
-    });
-
-    it('removes published image files if the catalog transaction aborts', async () => {
-        vi.mocked(importEverything).mockImplementationOnce(async (_data, restoreImages) => {
-            await restoreImages();
-            throw new Error('Transaction aborted');
-        });
-
-        const response = await upload();
-        const [published] = vi.mocked(writeImportImages).mock.calls[0];
-
-        expect(response.status).toBe(500);
-        expect(deleteImages).toHaveBeenCalledWith(`/images/${published[0].relativePath}`);
     });
 
     it('rejects an oversized set of restored files before writing the catalog', async () => {

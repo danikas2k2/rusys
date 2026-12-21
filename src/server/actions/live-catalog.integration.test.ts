@@ -1,6 +1,7 @@
 import type { Db } from 'mongodb';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
+import { GET } from '~/app/api/catalog/events/route';
 import { CATALOG_SCHEMA_VERSION } from '~/common/catalog';
 import { renameGroupAction, updateGroupAction } from '~/server/actions/groups';
 import {
@@ -9,14 +10,20 @@ import {
     setAmountsBatchAction,
     transferAmountsAction,
 } from '~/server/actions/products';
-import { deleteVariantAction, renameVariantAction, updateVariantAction } from '~/server/actions/variants';
+import {
+    copyVariantAction,
+    deleteVariantAction,
+    renameVariantAction,
+    updateVariantAction,
+} from '~/server/actions/variants';
 import { convertLegacyCatalog } from '~/server/catalogMigration';
+import { CATALOG_CHANGES_COLLECTION } from '~/server/data/catalogChanges';
 import { $clients, $dbs, db, getClient } from '~/server/db';
 
 vi.mock(import('~/server/auth/session'), () => {
     const profile = { sub: 'integration', name: 'Daiva', email: 'integration@example.test' };
     const read = async () => profile;
-    return { requireSession: read };
+    return { requireSession: read, getSessionReader: async () => read };
 });
 
 const dbName = 'rusys_vitest_live_catalog';
@@ -49,7 +56,7 @@ describe('live catalog with MongoDB', () => {
     }, 120_000);
 
     beforeEach(async () => {
-        for (const collection of ['products', 'groups', 'variants']) {
+        for (const collection of ['products', 'groups', 'variants', CATALOG_CHANGES_COLLECTION]) {
             await database.collection(collection).deleteMany({});
         }
         const fixture = convertLegacyCatalog({
@@ -83,6 +90,51 @@ describe('live catalog with MongoDB', () => {
         }
     });
 
+    it('replays a committed rename after reconnect and rejects a stale save without recording an event', async () => {
+        const requestUrl = 'http://localhost/api/catalog/events';
+        const decoder = new TextDecoder();
+        const response = await GET(new Request(requestUrl));
+        const first = response.body!.getReader();
+        const read = async (reader: ReadableStreamDefaultReader<Uint8Array>) =>
+            decoder.decode((await reader.read()).value);
+        let checkpoint: string;
+        try {
+            await read(first);
+            const ready = await read(first);
+
+            expect(ready).toContain('{"refresh":true}');
+
+            checkpoint = /^id: (\w+)/.exec(ready)![1];
+        } finally {
+            await first.cancel();
+        }
+
+        await renameGroupAction({ group: stock.group, targetGroup: 'Kompotai' }, base);
+
+        await expect(updateGroupAction({ group: stock.group, review: true }, base)).resolves.toStrictEqual({
+            conflict: true,
+        });
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(1);
+
+        const resumed = await GET(new Request(requestUrl, { headers: { 'Last-Event-ID': checkpoint } }));
+        const second = resumed.body!.getReader();
+        try {
+            await read(second);
+            const frame = await read(second);
+
+            expect(frame).toContain('{"refresh":false}');
+            expect(frame).toContain('event: catalog-change');
+            expect(frame).toContain(
+                JSON.stringify({
+                    actor: { name: 'Daiva' },
+                    detail: { kind: 'category-renamed', name: stock.group, target: 'Kompotai' },
+                })
+            );
+        } finally {
+            await second.cancel();
+        }
+    }, 15_000);
+
     it('returns committed category and variant IDs and refuses edits against reused names', async () => {
         const category = await updateGroupAction({ group: 'Nauja' }, null);
         const categoryId = category && 'id' in category ? category.id! : '';
@@ -105,12 +157,12 @@ describe('live catalog with MongoDB', () => {
         expect(replacement).not.toBe(id);
         await expect(
             updateVariantAction({ group: 'Nauja', groupId: categoryId, variant: 'Mažas', id, suffix: 'X' }, expected)
-        ).resolves.toEqual({ conflict: true });
+        ).resolves.toStrictEqual({ conflict: true });
 
         await renameGroupAction({ group: 'Nauja', id: categoryId, targetGroup: 'Pervadinta' }, base);
         await updateGroupAction({ group: 'Nauja' }, null);
 
-        await expect(updateGroupAction({ group: 'Nauja', id: categoryId, review: true }, base)).resolves.toEqual({
+        await expect(updateGroupAction({ group: 'Nauja', id: categoryId, review: true }, base)).resolves.toStrictEqual({
             conflict: true,
         });
         await expect(database.collection('groups').findOne({ group: 'Nauja' })).resolves.toMatchObject({
@@ -127,6 +179,17 @@ describe('live catalog with MongoDB', () => {
         const stored = await database.collection('products').findOne({ groupId, name: stock.name });
 
         expect(stored?.years).toBeUndefined();
+
+        const changes = await database.collection(CATALOG_CHANGES_COLLECTION).find().toArray();
+
+        expect(changes).toHaveLength(1);
+        expect(changes[0].detail).toStrictEqual({
+            kind: 'stock-consumed',
+            name: stock.name,
+            year: 26,
+            variant,
+            amount: 2,
+        });
     });
 
     it('allows consuming existing stock of an archived variant while rejecting additions', async () => {
@@ -182,6 +245,7 @@ describe('live catalog with MongoDB', () => {
             })
         ).resolves.toStrictEqual({ conflict: true });
         await expect(products.findOne({ _id: target.insertedId })).resolves.not.toHaveProperty('years');
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(1);
     });
 
     it('preserves stock when a transfer target category has been archived', async () => {
@@ -202,6 +266,7 @@ describe('live catalog with MongoDB', () => {
         await expect(database.collection('products').findOne({ groupId, name: stock.name })).resolves.toMatchObject({
             years: [{ year: stock.year, amounts: [{ variantId, amount: 2 }] }],
         });
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(0);
     });
 
     it('merges concurrent additions against the latest balance', async () => {
@@ -213,6 +278,7 @@ describe('live catalog with MongoDB', () => {
         await expect(database.collection('products').findOne({ groupId, name: stock.name })).resolves.toMatchObject({
             years: [{ year: stock.year, amounts: [{ variantId, amount: 4 }] }],
         });
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(2);
     });
 
     it('rejects quantity edits against an archived product', async () => {
@@ -226,6 +292,7 @@ describe('live catalog with MongoDB', () => {
         await expect(setAmountsAction({ ...stock, amounts: [{ variant, amount: 1 }] }, true)).resolves.toStrictEqual({
             conflict: true,
         });
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(0);
     });
 
     it('rolls back an earlier year when a guarded batch conflicts in another year', async () => {
@@ -238,5 +305,30 @@ describe('live catalog with MongoDB', () => {
         await expect(database.collection('products').findOne({ groupId, name: stock.name })).resolves.toMatchObject({
             years: [{ year: stock.year, amounts: [{ variantId, amount: 2 }] }],
         });
+        await expect(database.collection(CATALOG_CHANGES_COLLECTION).countDocuments()).resolves.toBe(0);
+    });
+
+    it('records a guarded addition, rename and copy with their actual variant names', async () => {
+        const group = stock.group;
+        const expected = { suffix: '', count: 1, units: 'l' } as const;
+        await database.collection('groups').insertOne({ group: 'Kompotai', order: 1 });
+
+        await expect(
+            updateVariantAction({ group, variant: 'Litras', count: 1, units: 'l' }, null)
+        ).resolves.toBeUndefined();
+        await expect(
+            renameVariantAction({ group, variant: 'Litras', targetVariant: 'Didelis' }, expected)
+        ).resolves.toBeUndefined();
+        await expect(
+            copyVariantAction({ group, variant: 'Didelis', targetGroup: 'Kompotai' }, expected)
+        ).resolves.toBeUndefined();
+
+        const events = await database.collection(CATALOG_CHANGES_COLLECTION).find().toArray();
+
+        expect(events.map(({ detail }) => detail)).toStrictEqual([
+            { kind: 'variant-added', name: 'Litras' },
+            { kind: 'variant-renamed', name: 'Litras', target: 'Didelis' },
+            { kind: 'variant-added', name: 'Didelis' },
+        ]);
     });
 });

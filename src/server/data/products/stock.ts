@@ -105,7 +105,7 @@ export async function setAmounts(
     user: string | undefined,
     session: ClientSession,
     mergePrevious = false,
-    edit = false
+    edit?: { applied: (amounts: readonly VariantAmount[]) => void }
 ): Promise<boolean> {
     if (!group || !name || !requested?.length) {
         return false;
@@ -189,6 +189,11 @@ export async function setAmounts(
     if (!historyAmounts.length || (!amounts.length && !updates.length)) {
         return false;
     }
+    if (edit) {
+        const namesById = new Map(resolved.map(({ variantId: id, variant }) => [id, variant]));
+        edit.applied(historyAmounts.map((row) => ({ ...row, variant: namesById.get(row.variant)! })));
+    }
+
     const newEntry = {
         time: Date.now(),
         user,
@@ -342,19 +347,20 @@ export async function transferAmounts(
     const added = crossGroup ? labeled.map(({ variantId: _sourceVariantId, ...row }) => row) : labeled;
     // MongoDB sessions do not support concurrent operations. Both writes remain atomic because
     // the surrounding transaction commits only after the second one succeeds.
+    const edit = guarded ? { applied: () => undefined } : undefined;
     const sourceChanged = await setAmounts(
         { group: sourceGroup, name, productId, year, amounts: removed, comment },
         user,
         session,
         false,
-        guarded
+        edit
     );
     const targetChanged = await setAmounts(
         { group: destinationGroup, name: targetName, productId: targetProductId, year, amounts: added, comment },
         user,
         session,
         false,
-        guarded
+        edit
     );
     await assertSuccess(sourceChanged && targetChanged);
     return true;

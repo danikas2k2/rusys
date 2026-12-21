@@ -10,7 +10,7 @@ import { buildExportArchive, exportEverything } from '~/server/data/export';
 import { withinTransaction } from '~/server/db';
 
 export async function importArchive(data: ImportArchive): Promise<string | undefined> {
-    await requireSession();
+    const profile = await requireSession();
 
     const { success, data: file } = importArchiveSchema.safeParse(data);
     if (!success) {
@@ -22,6 +22,7 @@ export async function importArchive(data: ImportArchive): Promise<string | undef
         files: { import: { data: Buffer.from(await file.arrayBuffer()) } },
         params: {},
         query: {},
+        profile,
     });
 
     if (!response.ok) {

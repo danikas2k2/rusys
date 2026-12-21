@@ -1172,9 +1172,9 @@ describe('<ProductBox>', () => {
             const combobox = await getParentProductCombobox();
             act(() => fireEvent.click(combobox));
 
-            expect(screen.getByRole('option', { name: 'Morkos' }).querySelector('img')?.getAttribute('src')).toContain(
-                '/images/ab/cd/morkos.png?w=32'
-            );
+            expect(
+                (await screen.findByRole('option', { name: 'Morkos' })).querySelector('img')?.getAttribute('src')
+            ).toContain('/images/ab/cd/morkos.png?w=32');
 
             await selectParentOption('Morkos');
 
@@ -1193,7 +1193,7 @@ describe('<ProductBox>', () => {
             const combobox = await getParentProductCombobox();
             act(() => fireEvent.click(combobox));
 
-            expect(screen.getByRole('option', { name: 'Morkos' })).toBeInTheDocument();
+            await expect(screen.findByRole('option', { name: 'Morkos' })).resolves.toBeInTheDocument();
             expect(screen.getByRole('option', { name: 'Kopūstai' })).toBeInTheDocument();
             expect(screen.getByRole('option', { name: 'Morkos (Zewa)' })).toBeInTheDocument();
         });
@@ -1218,9 +1218,9 @@ describe('<ProductBox>', () => {
             const combobox = await getParentProductCombobox();
             act(() => fireEvent.click(combobox));
 
-            const options = screen
-                .getAllByRole('option')
-                .map((o) => o.querySelector('[data-product-label]')?.textContent);
+            const options = (await screen.findAllByRole('option')).map(
+                (o) => o.querySelector('[data-product-label]')?.textContent
+            );
 
             expect(options).toStrictEqual(['Morkos', 'Zewa', 'Beta', 'Kopūstai']);
         });

@@ -10,8 +10,8 @@ describe('buildProductGridTree', () => {
         const [node, other] = buildProductGridTree([parent, replacement, child], new Set([id]));
 
         expect(node.expanded).toBe(true);
-        expect(node.children.map(({ product }) => product)).toEqual([child]);
-        expect(other.children).toEqual([]);
+        expect(node.children.map(({ product }) => product)).toStrictEqual([child]);
+        expect(other.children).toStrictEqual([]);
     });
 
     it('builds a leaf node for a product with no parent and no children', () => {

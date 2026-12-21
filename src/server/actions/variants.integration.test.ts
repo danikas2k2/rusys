@@ -22,6 +22,7 @@ describe('variant rename transaction', () => {
         await database.collection('groups').deleteMany({});
         await database.collection('variants').deleteMany({});
         await database.collection('products').deleteMany({});
+        await database.collection('recentChanges').deleteMany({});
         vi.clearAllMocks();
     });
 

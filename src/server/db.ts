@@ -66,6 +66,9 @@ export async function createMissingIndexes(database: Db): Promise<void> {
             { key: { tokenHash: 1 }, name: 'token_hash', unique: true, background: true },
             { key: { expiresAt: 1 }, name: 'expires_at', expireAfterSeconds: 0, background: true },
         ]),
+        database
+            .collection('recentChanges')
+            .createIndexes([{ key: { expiresAt: 1 }, name: 'expires_at', expireAfterSeconds: 0, background: true }]),
     ]);
 }
 

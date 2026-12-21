@@ -3,6 +3,66 @@ import { expect, test } from '@tests/fixtures/test';
 import type { Group } from '~/schema';
 
 test.describe('categories', { tag: '@critical' }, () => {
+    test('synchronizes two sessions while preserving a draft', async ({ page, browser, baseURL, db }) => {
+        const second = await browser.newContext({ baseURL, locale: 'lt-LT', reducedMotion: 'reduce' });
+        try {
+            const remote = await second.newPage();
+            for (const client of [page, remote]) {
+                await client.addInitScript(() => {
+                    window.EventSource = class extends window.EventSource {
+                        constructor(url: string | URL, options?: EventSourceInit) {
+                            super(url, options);
+                            if (new URL(url, location.href).pathname === '/api/catalog/events') {
+                                this.addEventListener('ready', () => {
+                                    document.documentElement.dataset.catalogStreamReady = 'true';
+                                });
+                            }
+                        }
+                    };
+                });
+            }
+            await Promise.all([page.goto('/categories'), remote.goto('/categories')]);
+            await Promise.all(
+                [page, remote].map((client) =>
+                    expect(client.locator('html')).toHaveAttribute('data-catalog-stream-ready', 'true', {
+                        timeout: 15_000,
+                    })
+                )
+            );
+            await page.getByRole('row', { name: /Uogienės/ }).click();
+            const draft = page.getByRole('dialog', { name: 'Taisyti kategoriją' });
+            const draftName = draft.getByRole('textbox', { name: 'Kategorija' });
+            await draftName.fill('Miško uogienės');
+
+            await remote.getByRole('row', { name: /Uogienės/ }).click();
+            const remoteEdit = remote.getByRole('dialog', { name: 'Taisyti kategoriją' });
+            const review = remoteEdit.getByRole('checkbox').last();
+            const originalReview = await review.isChecked();
+            await review.click();
+            await remoteEdit.getByRole('button', { name: 'Naujinti' }).click();
+            await expect(remoteEdit).toHaveCount(0);
+
+            await expect(page.getByRole('status').filter({ hasText: 'Atnaujino kategoriją „Uogienės“' })).toBeVisible();
+            await expect(draftName).toHaveValue('Miško uogienės');
+            await expect(draft.getByRole('button', { name: 'Naujinti' })).toBeDisabled();
+            await draft.getByRole('button', { name: 'Palikti mano pakeitimus' }).click();
+            await expect(draft.getByRole('checkbox').last()).toBeChecked({ checked: !originalReview });
+            await draft.getByRole('button', { name: 'Naujinti' }).click();
+
+            await expect(remote.getByRole('row', { name: /Miško uogienės/ })).toBeVisible();
+            await expect(
+                remote.getByRole('status').filter({
+                    hasText: 'Pervadino kategoriją „Uogienės“ į „Miško uogienės“',
+                })
+            ).toBeVisible();
+            expect(await db.collection<Group>('groups').findOne({ group: 'Miško uogienės' })).toMatchObject({
+                review: !originalReview,
+            });
+        } finally {
+            await second.close();
+        }
+    });
+
     test('keeps an edited category after a failed save and succeeds on retry', async ({ page, db }) => {
         await page.goto('/categories');
         await page.getByRole('row', { name: /Uogienės/ }).click();

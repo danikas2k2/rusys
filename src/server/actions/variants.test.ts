@@ -23,6 +23,13 @@ import {
 } from '~/server/data/variants';
 
 vi.mock(import('~/server/auth/session'));
+vi.mock(import('~/server/data/catalogChanges'), async (importOriginal) => {
+    const { withinTransaction } = await import('~/server/db');
+    return {
+        ...(await importOriginal()),
+        withinCatalogMutation: (_profile, _detail, mutate) => withinTransaction(mutate),
+    };
+});
 vi.mock(import('~/server/data/variants'));
 vi.mock(import('~/server/data/catalogReferences'));
 vi.mock(import('~/server/data/groups'));
