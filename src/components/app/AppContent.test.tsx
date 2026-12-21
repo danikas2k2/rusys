@@ -12,6 +12,7 @@ vi.mock(import('~/store/profile/useProfile'));
 vi.mock(import('~/components/app/AppRouter'), () => ({
     AppRouter: () => <div>AppRouter</div>,
 }));
+vi.mock(import('~/components/app/CatalogEvents'), () => ({ CatalogEvents: () => null }));
 vi.mock(import('~/components/user/LoginButton'), () => ({
     LoginButton: () => <div>LoginButton</div>,
 }));

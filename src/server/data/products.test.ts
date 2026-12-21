@@ -78,7 +78,7 @@ describe('products', () => {
             const product = await database.collection('products').findOne({ groupId, name: expected.name });
             const variants = await database.collection('variants').find({ groupId }).toArray();
             const variantIds = new Map(variants.map(({ _id, variant }) => [variant, String(_id)]));
-            const addVariantIds = <T extends YearAmounts>(years: readonly T[]) =>
+            const addVariantIds = <T extends YearAmounts>(years: readonly T[]): T[] =>
                 years.map((year) => ({
                     ...year,
                     amounts: year.amounts.map((row) => ({ ...row, variantId: variantIds.get(row.variant) })),

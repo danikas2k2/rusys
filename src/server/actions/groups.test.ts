@@ -16,6 +16,13 @@ import { deleteGroup, getGroup, getGroups, renameGroup, reorderGroups, updateGro
 import { withinTransaction } from '~/server/db';
 
 vi.mock(import('~/server/auth/session'));
+vi.mock(import('~/server/data/catalogChanges'), async (importOriginal) => {
+    const { withinTransaction: transaction } = await import('~/server/db');
+    return {
+        ...(await importOriginal()),
+        withinCatalogMutation: (_profile, _detail, mutate) => transaction(mutate),
+    };
+});
 vi.mock(import('~/server/data/groups'));
 vi.mock(import('~/server/db'), () => ({ withinTransaction: vi.fn() }));
 

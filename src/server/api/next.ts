@@ -5,6 +5,7 @@ import type { NextRequest } from 'next/server';
 import { SchemaError } from '~/schema';
 import { requireSession } from '~/server/auth/session';
 import { logEvent } from '~/server/logging';
+import type { Profile } from '~/store/profile/types';
 
 export interface ApiUploadedFile {
     data: Buffer;
@@ -15,6 +16,7 @@ export interface ApiRequest {
     files?: Record<string, ApiUploadedFile | ApiUploadedFile[]>;
     params: Record<string, string>;
     query: Record<string, string | string[]>;
+    profile?: Profile;
 }
 
 export interface ApiResponse {
@@ -92,12 +94,13 @@ export async function runApiHandler(
     handler: ApiHandler,
     params: ApiRequest['params'] = {}
 ): Promise<Response> {
+    let profile: Profile;
     try {
-        await requireSession();
+        profile = await requireSession();
     } catch {
         return Response.json({ error: { code: 'UNAUTHORIZED', message: SchemaError.Unauthorized } }, { status: 401 });
     }
-    return runServerHandler(handler, { ...(await bodyFrom(request)), params, query: queryFrom(request) });
+    return runServerHandler(handler, { ...(await bodyFrom(request)), params, query: queryFrom(request), profile });
 }
 
 export async function runServerHandler(handler: ApiHandler, request: ApiRequest): Promise<Response> {

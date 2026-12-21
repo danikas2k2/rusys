@@ -40,6 +40,7 @@ import {
     updateVariantAction,
 } from '~/server/actions/variants';
 import { convertLegacyCatalog } from '~/server/catalogMigration';
+import { CATALOG_CHANGES_COLLECTION } from '~/server/data/catalogChanges';
 import { importEverything } from '~/server/data/import';
 import { productDisplayStages, type StoredProduct } from '~/server/data/productStorage';
 import { $clients, $dbs, db, getClient } from '~/server/db';
@@ -116,10 +117,14 @@ describe('catalog integrity with MongoDB', () => {
         const original = await products.findOne(await productKey(source));
         await products.updateOne(await productKey(source), { $set: { expiryToleranceDays: 14 } });
         const target = { ...source, name: 'Miško avietės', parent: '', expiryToleranceDays: 14 };
+        const changes = database.collection(CATALOG_CHANGES_COLLECTION);
+        const detail = { kind: 'product-updated', name: target.name };
+        const records = await changes.countDocuments({ detail });
 
         await expect(editProductAction({ source, target, expected })).resolves.toStrictEqual({ conflict: true });
         await expect(products.findOne(await productKey(source))).resolves.toMatchObject({ expiryToleranceDays: 14 });
         await expect(products.findOne(await productKey(target))).resolves.toBeNull();
+        await expect(changes.countDocuments({ detail })).resolves.toBe(records);
 
         await expect(
             editProductAction({
@@ -134,9 +139,10 @@ describe('catalog integrity with MongoDB', () => {
             groupId: original?.groupId,
             expiryToleranceDays: 21,
         });
+        await expect(changes.countDocuments({ detail })).resolves.toBe(records + 1);
     });
 
-    it('rolls back a rename when another setting in the save is invalid', async () => {
+    it('rolls back a rename and its catalog event when another setting in the save is invalid', async () => {
         const expected = { parent: '', expiryToleranceDays: 0, image: '' };
         const target = {
             ...source,
@@ -151,6 +157,9 @@ describe('catalog integrity with MongoDB', () => {
 
         await expect(readProduct(source)).resolves.toMatchObject(source);
         await expect(products.findOne(await productKey(target))).resolves.toBeNull();
+        await expect(
+            database.collection(CATALOG_CHANGES_COLLECTION).countDocuments({ 'detail.name': target.name })
+        ).resolves.toBe(0);
     });
 
     it('serializes concurrent parent changes that would otherwise create a cycle', async () => {
@@ -1014,9 +1023,9 @@ describe('catalog integrity with MongoDB', () => {
         });
 
         const [productImage] = paths;
-        const products = productCollection();
         const productId = restored!._id.toHexString();
-        await database.command({ collMod: products.collectionName, validator: { blocked: { $exists: true } } });
+        const changes = database.collection(CATALOG_CHANGES_COLLECTION);
+        await database.command({ collMod: changes.collectionName, validator: { blocked: { $exists: true } } });
         try {
             await expect(setProductImageAction({ ...source, productId, image: '' })).rejects.toMatchObject({
                 code: 121,
@@ -1033,7 +1042,7 @@ describe('catalog integrity with MongoDB', () => {
                 )
             ).resolves.toStrictEqual(filesAfter.toSorted());
         } finally {
-            await database.command({ collMod: products.collectionName, validator: {} });
+            await database.command({ collMod: changes.collectionName, validator: {} });
         }
 
         await setProductImageAction({ ...source, name: 'Previous name', productId, image: '' });

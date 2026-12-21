@@ -1,6 +1,7 @@
 'use server';
 
 import type { CatalogConflictResult } from '~/common/catalog';
+import type { CatalogChangeDetail } from '~/common/catalogChanges';
 import {
     addProductSchema,
     applyReviewSchema,
@@ -34,9 +35,11 @@ import {
     type SetProductRemoving,
     type SetVariantImage,
     type TransferAmounts,
+    type VariantAmount,
 } from '~/schema';
 import { requireSession } from '~/server/auth/session';
 import { getProductHistoryData } from '~/server/data/actionHistory';
+import { withinCatalogMutation } from '~/server/data/catalogChanges';
 import { reportCatalogConflict } from '~/server/data/catalogConflict';
 import { requireActiveGroupForWrite } from '~/server/data/catalogReferences';
 import { moveProductOccurrences } from '~/server/data/common';
@@ -83,10 +86,10 @@ export async function getProductsAction() {
 }
 
 export async function addProductAction(request: AddProduct): Promise<string | void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = addProductSchema.parse(request);
     let createdId: string | undefined;
-    await withinTransaction((session) =>
+    await withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
         parsed.groupId
             ? addProduct(parsed, session, (id) => {
                   createdId = id;
@@ -97,51 +100,67 @@ export async function addProductAction(request: AddProduct): Promise<string | vo
 }
 
 export async function deleteProductAction(request: DeleteProduct): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = deleteProductSchema.parse(request);
-    return withinTransaction((session) => deleteProduct(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+        deleteProduct(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function renameProductAction(request: RenameProduct): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = renameProductSchema.parse(request);
-    return withinTransaction((session) => renameProduct(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+        renameProduct(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function moveProductAction(request: MoveProduct): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = moveProductSchema.parse(request);
-    return withinTransaction((session) => moveProductOccurrences(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+        moveProductOccurrences(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function setProductParentAction(request: SetProductParent): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = setProductParentSchema.parse(request);
-    return withinTransaction((session) => setProductParent(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+        setProductParent(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function setProductExpiryToleranceAction(request: SetProductExpiryTolerance): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = setProductExpiryToleranceSchema.parse(request);
-    return withinTransaction((session) => setProductExpiryTolerance(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+        setProductExpiryTolerance(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function setProductMissingAction(request: SetProductMissing): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = setProductMissingSchema.parse(request);
-    return withinTransaction((session) => setMissing(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+        setMissing(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function applyReviewAction(request: ApplyReview): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = applyReviewSchema.parse(request);
-    return withinTransaction((session) => setMissingBulk(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'catalog-updated' }, (session) =>
+        setMissingBulk(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function setProductRemovingAction(request: SetProductRemoving): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = setProductRemovingSchema.parse(request);
-    return withinTransaction((session) => setRemoving(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+        setRemoving(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function setProductImageAction(request: SetProductImage): Promise<ImageActionResult> {
@@ -152,7 +171,9 @@ export async function setProductImageAction(request: SetProductImage): Promise<I
             return;
         }
         await withDeferredImageDeletion(async (defer) => {
-            await withinTransaction((session) => setImage(resolved, session, defer)).then(assertSuccess);
+            await withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+                setImage(resolved, session, defer)
+            ).then(assertSuccess);
         });
     });
 }
@@ -165,18 +186,48 @@ export async function setVariantImageAction(request: SetVariantImage): Promise<I
             return;
         }
         await withDeferredImageDeletion(async (defer) => {
-            await withinTransaction((session) => setVariantImage(resolved, session, defer)).then(assertSuccess);
+            await withinCatalogMutation(profile, { kind: 'product-updated', name: parsed.name }, (session) =>
+                setVariantImage(resolved, session, defer)
+            ).then(assertSuccess);
         });
     });
+}
+
+function stockChange(request: SetAmounts, amounts: readonly VariantAmount[]): CatalogChangeDetail {
+    const { name, year } = request;
+    const first = amounts[0];
+    if (
+        first &&
+        amounts.every((amount) => amount.recycled === false && amount.amount < 0 && amount.variant === first.variant)
+    ) {
+        return {
+            kind: 'stock-consumed',
+            name,
+            year,
+            variant: first.variant,
+            amount: amounts.reduce((sum, amount) => sum - amount.amount, 0),
+        };
+    }
+    return { kind: 'stock-updated', name };
 }
 
 export async function setAmountsAction(request: SetAmounts, strict?: boolean): Promise<void | CatalogConflictResult> {
     const profile = await requireSession();
     const user = requireStockAuthor(profile.email);
     const parsed = setAmountsSchema.parse(request);
+    let detail: CatalogChangeDetail = { kind: 'stock-updated', name: parsed.name };
     const apply = () =>
-        withinTransaction((session) =>
-            strict === true ? setAmounts(parsed, user, session, false, true) : setAmounts(parsed, user, session)
+        withinCatalogMutation(
+            profile,
+            () => detail,
+            (session) =>
+                strict === true
+                    ? setAmounts(parsed, user, session, false, {
+                          applied: (amounts) => {
+                              detail = stockChange(parsed, amounts);
+                          },
+                      })
+                    : setAmounts(parsed, user, session)
         ).then(assertSuccess);
     return reportCatalogConflict(strict === true, apply);
 }
@@ -205,11 +256,11 @@ export async function setAmountsBatchAction(
         throw new Error('Invalid product years');
     }
     const apply = () =>
-        withinTransaction(async (session) => {
+        withinCatalogMutation(profile, { kind: 'stock-updated', name: parsed[0].name }, async (session) => {
             for (const [index, request] of parsed.entries()) {
                 const changed =
                     strict === true
-                        ? await setAmounts(request, user, session, index > 0, true)
+                        ? await setAmounts(request, user, session, index > 0, { applied: () => undefined })
                         : await setAmounts(request, user, session, index > 0);
                 await assertSuccess(changed);
             }
@@ -223,7 +274,7 @@ export async function transferAmountsAction(request: TransferAmounts): Promise<v
     const user = requireStockAuthor(profile.email);
     const parsed = transferAmountsSchema.parse(request);
     return reportCatalogConflict(true, () =>
-        withinTransaction(async (session) => {
+        withinCatalogMutation(profile, { kind: 'stock-updated', name: parsed.name }, async (session) => {
             if (!parsed.productId && !parsed.targetProductId) {
                 for (const group of [...new Set([parsed.group, parsed.targetGroup])].sort()) {
                     await requireActiveGroupForWrite(group, session);
@@ -238,19 +289,25 @@ export async function moveConsumedToRecycledAction(request: MoveConsumedToRecycl
     const profile = await requireSession();
     const user = requireStockAuthor(profile.email);
     const parsed = moveConsumedToRecycledSchema.parse(request);
-    return withinTransaction((session) => moveConsumedToRecycled(parsed, user, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'stock-updated', name: parsed.name }, (session) =>
+        moveConsumedToRecycled(parsed, user, session)
+    ).then(assertSuccess);
 }
 
 export async function undoProductAction(request: ProductYearIdentity): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = productYearIdentitySchema.parse(request);
-    return withinTransaction((session) => undoProduct(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'stock-updated', name: parsed.name }, (session) =>
+        undoProduct(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function redoProductAction(request: ProductYearIdentity): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const parsed = productYearIdentitySchema.parse(request);
-    return withinTransaction((session) => redoProduct(parsed, session)).then(assertSuccess);
+    return withinCatalogMutation(profile, { kind: 'stock-updated', name: parsed.name }, (session) =>
+        redoProduct(parsed, session)
+    ).then(assertSuccess);
 }
 
 export async function getProductHistory(request: ProductYearIdentity): Promise<ProductHistory> {

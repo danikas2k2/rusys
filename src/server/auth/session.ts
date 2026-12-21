@@ -26,18 +26,28 @@ export function isAllowedEmail(email: string): boolean {
 }
 
 export async function getSessionProfile(): Promise<Profile | undefined> {
+    return (await getSessionReader())();
+}
+
+/** Capture the cookie while inside the request context, for later stream revalidation. */
+export async function getSessionReader(): Promise<() => Promise<Profile | undefined>> {
     if (isDevMode()) {
-        return { ...DEV_MODE_PROFILE, allowed: true };
+        return async () => ({ ...DEV_MODE_PROFILE, allowed: true });
     }
     const token = (await cookies()).get(COOKIE)?.value;
     if (!token || !/^[a-f0-9]{64}$/.test(token)) {
-        return undefined;
+        return async () => undefined;
     }
+    const tokenHash = hash(token);
+    return () => readSession(tokenHash);
+}
+
+async function readSession(tokenHash: string): Promise<Profile | undefined> {
     const session = await (
         await db()
     )
         .collection<{ tokenHash: string; profile: Profile; expiresAt: Date }>('sessions')
-        .findOne({ tokenHash: hash(token), expiresAt: { $gt: new Date() } });
+        .findOne({ tokenHash, expiresAt: { $gt: new Date() } });
     return session?.profile.email && isAllowedEmail(session.profile.email) ? session.profile : undefined;
 }
 

@@ -1,0 +1,19 @@
+.catalog-events {
+    position: fixed;
+    inset-block-start: max(var(--mantine-spacing-sm), env(safe-area-inset-top));
+    inset-inline: var(--mantine-spacing-sm);
+    z-index: 90;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+    overflow-wrap: anywhere;
+
+    & > * {
+        min-width: 0;
+        max-width: min(100%, 38rem);
+    }
+
+    & [data-catalog-event-description] {
+        min-width: 0;
+    }
+}

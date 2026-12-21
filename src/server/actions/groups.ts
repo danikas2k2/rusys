@@ -17,6 +17,7 @@ import {
 } from '~/schema';
 import { groupEdit, groupEditSchema, type GroupEdit } from '~/schema/catalogEdits';
 import { requireSession } from '~/server/auth/session';
+import { withinCatalogMutation } from '~/server/data/catalogChanges';
 import { CatalogConflict, reportCatalogConflict } from '~/server/data/catalogConflict';
 import { deleteGroup, getGroup, getGroups, renameGroup, reorderGroups, updateGroup } from '~/server/data/groups';
 import { withDeferredImageDeletion } from '~/server/data/resolveImage';
@@ -58,14 +59,18 @@ export async function updateGroupAction(
         let id = parsed.id;
         const result = await withStagedImage(parsed, profile?.email ?? '', (resolved) =>
             withDeferredImageDeletion(async (defer) => {
-                await withinTransaction(async (session) => {
-                    await requireExpectedGroup(parsed, base, session);
-                    const changed = await updateGroup(resolved, session, defer);
-                    if (changed && base === null) {
-                        id = (await getGroup(parsed.group, session, undefined, true))?.id;
+                await withinCatalogMutation(
+                    profile,
+                    { kind: 'category-updated', name: parsed.group },
+                    async (session) => {
+                        await requireExpectedGroup(parsed, base, session);
+                        const changed = await updateGroup(resolved, session, defer);
+                        if (changed && base === null) {
+                            id = (await getGroup(parsed.group, session, undefined, true))?.id;
+                        }
+                        return changed;
                     }
-                    return changed;
-                }).then(assertSuccess);
+                ).then(assertSuccess);
             })
         );
         return id ? { ...result, id } : result;
@@ -82,31 +87,37 @@ export async function renameGroupAction(
     return reportCatalogConflict(base !== undefined || !!parsed.id, () =>
         withStagedImage(parsed, profile?.email ?? '', (resolved) =>
             withDeferredImageDeletion(async (defer) => {
-                await withinTransaction(async (session) => {
-                    const { group, targetGroup } = resolved;
-                    await requireExpectedGroup(resolved, base, session);
-                    if (group === targetGroup) {
-                        return updateGroup(resolved, session, defer);
+                await withinCatalogMutation(
+                    profile,
+                    parsed.group === parsed.targetGroup
+                        ? { kind: 'category-updated', name: parsed.group }
+                        : { kind: 'category-renamed', name: parsed.group, target: parsed.targetGroup },
+                    async (session) => {
+                        const { group, targetGroup } = resolved;
+                        await requireExpectedGroup(resolved, base, session);
+                        if (group === targetGroup) {
+                            return updateGroup(resolved, session, defer);
+                        }
+                        return renameGroup(resolved, session, defer);
                     }
-                    return renameGroup(resolved, session, defer);
-                }).then(assertSuccess);
+                ).then(assertSuccess);
             })
         )
     );
 }
 
 export async function deleteGroupAction(request: DeleteGroup): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const { group, id } = deleteGroupSchema.parse(request);
-    return withinTransaction((session) => (id ? deleteGroup(group, session, id) : deleteGroup(group, session))).then(
-        assertSuccess
-    );
+    return withinCatalogMutation(profile, { kind: 'category-updated', name: group }, (session) =>
+        id ? deleteGroup(group, session, id) : deleteGroup(group, session)
+    ).then(assertSuccess);
 }
 
 export async function reorderGroupsAction(request: ReorderGroups): Promise<void> {
-    await requireSession();
+    const profile = await requireSession();
     const { groups, byId } = reorderGroupsSchema.parse(request);
-    return withinTransaction((session) =>
+    return withinCatalogMutation(profile, { kind: 'catalog-updated' }, (session) =>
         byId ? reorderGroups(groups, session, true) : reorderGroups(groups, session)
     ).then(assertSuccess);
 }

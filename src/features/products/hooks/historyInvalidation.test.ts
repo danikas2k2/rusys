@@ -1,6 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { mockQuery } from '@tests/MockQuery';
 
+import { invalidateCatalogHistories } from '~/features/products/hooks/historyCache';
 import { useGetConsumedHistory } from '~/features/products/hooks/useGetConsumedHistory';
 import type { Product, ProductHistory, Summary } from '~/schema';
 import {
@@ -81,6 +82,24 @@ function setup() {
 
 describe('history invalidation after committed stock changes', () => {
     afterEach(() => vi.clearAllMocks());
+
+    it('rejects an in-flight history response after a live catalog update', async () => {
+        let resolveStock!: (value: ProductHistory) => void;
+        vi.mocked(getProductHistory).mockReturnValueOnce(
+            new Promise((resolve) => {
+                resolveStock = resolve;
+            })
+        );
+        const { client, result } = setup();
+        const pending = result.current.stock();
+
+        invalidateCatalogHistories(client);
+        resolveStock(old);
+        await pending;
+
+        expect(client.getQueryData<readonly Product[]>(CATALOG_KEYS.products)?.every((p) => !p.history)).toBe(true);
+        expect(client.getQueryData<readonly Summary[]>(CATALOG_KEYS.summary)?.every((p) => !p.history)).toBe(true);
+    });
 
     it.each(operations)('$name clears both year caches and rejects earlier in-flight responses', async ({ name }) => {
         let resolveStock!: (value: ProductHistory) => void;

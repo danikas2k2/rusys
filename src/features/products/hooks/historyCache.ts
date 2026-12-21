@@ -7,21 +7,31 @@ import { CATALOG_KEYS } from '~/store/catalog';
 const revisions = new WeakMap<QueryClient, Map<string, number>>();
 const identityKey = (identity: ProductIdentity) => JSON.stringify(productKeyParts(identity));
 const revisionKey = (identity: ProductIdentity) => ['history-revision', ...productKeyParts(identity)] as const;
+const catalogRevisionKey = ['catalog-history-revision'] as const;
 
 export function getHistoryRevision(client: QueryClient, identity: ProductIdentity): number {
-    return revisions.get(client)?.get(identityKey(identity)) ?? 0;
+    return (revisions.get(client)?.get(identityKey(identity)) ?? 0) + catalogRevision(client);
 }
 
 export function useHistoryRevision(identity: ProductIdentity): number {
     const client = useQueryClient();
+    const { data: catalog = 0 } = useQuery({
+        queryKey: catalogRevisionKey,
+        queryFn: skipToken,
+        enabled: false,
+    });
     return (
-        useQuery({
+        (useQuery({
             queryKey: revisionKey(identity),
             queryFn: skipToken,
-            initialData: () => getHistoryRevision(client, identity),
+            initialData: () => revisions.get(client)?.get(identityKey(identity)) ?? 0,
             enabled: false,
-        }).data ?? 0
+        }).data ?? 0) + Number(catalog)
     );
+}
+
+function catalogRevision(client: QueryClient): number {
+    return client.getQueryData<number>(catalogRevisionKey) ?? 0;
 }
 
 function clearHistories(client: QueryClient, matches: (item: Pick<Product, 'id' | 'group' | 'name'>) => boolean): void {
@@ -37,11 +47,16 @@ function clearHistories(client: QueryClient, matches: (item: Pick<Product, 'id' 
     client.setQueryData<readonly Summary[]>(CATALOG_KEYS.summary, clear);
 }
 
+export function invalidateCatalogHistories(client: QueryClient): void {
+    clearHistories(client, () => true);
+    client.setQueryData(catalogRevisionKey, catalogRevision(client) + 1);
+}
+
 // A stock cohort can be consumed in several different periods, so invalidate every cached
 // year in both views for this product, rather than guessing a matching consumption year.
 export function invalidateProductHistories(client: QueryClient, identity: ProductIdentity): void {
     const values = revisions.get(client) ?? new Map<string, number>();
-    const revision = getHistoryRevision(client, identity) + 1;
+    const revision = (values.get(identityKey(identity)) ?? 0) + 1;
     values.set(identityKey(identity), revision);
     revisions.set(client, values);
 

@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import JSZip from 'jszip';
+import type { ClientSession } from 'mongodb';
 
 import { MAX_IMPORT_FILE_SIZE } from '~/common/utils/files';
 import type { SerializedArchiveData } from '~/schema';
@@ -177,7 +178,8 @@ export async function writeImportImages(images: readonly ImportArchiveImage[]): 
 /** Atomically replaces the catalog while preserving other collections and existing indexes. */
 export async function importEverything(
     { products, variants, groups }: SerializedArchiveData,
-    restoreImages: () => Promise<void>
+    restoreImages: () => Promise<void>,
+    recordChange?: (session: ClientSession) => Promise<void>
 ): Promise<void> {
     const database = await db();
     const converted = convertLegacyCatalog({ products, variants, groups });
@@ -201,6 +203,7 @@ export async function importEverything(
                     }
                 }
                 await restoreImages();
+                await recordChange?.(session);
             },
             { writeConcern: { w: 'majority' } }
         )

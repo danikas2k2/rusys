@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { AppRouter } from '~/components/app/AppRouter';
+import { CatalogEvents } from '~/components/app/CatalogEvents';
 import { ErrorDialog } from '~/components/common/ErrorDialog';
 import { ActiveContentWrapper } from '~/components/runtime/ActiveContentContext';
 import { LoginButton } from '~/components/user/LoginButton';
@@ -25,6 +26,7 @@ export function AppContent() {
         <ErrorProvider>
             <ActiveContentWrapper>
                 <AppRouter />
+                <CatalogEvents />
                 <ErrorDialog />
             </ActiveContentWrapper>
         </ErrorProvider>

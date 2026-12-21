@@ -61,7 +61,7 @@ describe('db', () => {
         expect(result).toBe(first);
         expect(MongoClient.connect).toHaveBeenCalledExactlyOnceWith('mongodb://test', {});
         expect(client.db).toHaveBeenCalledExactlyOnceWith('test');
-        expect(createIndexes).toHaveBeenCalledTimes(5);
+        expect(createIndexes).toHaveBeenCalledTimes(6);
     });
 
     it('requires a current catalog before initializing a development database', async () => {
@@ -151,8 +151,8 @@ describe('db', () => {
         expect(first).toBe(database);
         expect(second).toBe(first);
         expect(client.db).toHaveBeenCalledExactlyOnceWith('test');
-        expect(collection).toHaveBeenCalledTimes(5);
-        expect(createIndexes).toHaveBeenCalledTimes(5);
+        expect(collection).toHaveBeenCalledTimes(6);
+        expect(createIndexes).toHaveBeenCalledTimes(6);
     });
 
     it('uses an explicitly provided client and database name', async () => {
@@ -171,6 +171,7 @@ describe('db', () => {
             'groups',
             'user_profiles',
             'sessions',
+            'recentChanges',
         ]);
         expect(createIndexes).toHaveBeenCalledWith(
             expect.arrayContaining([expect.objectContaining({ name: 'group_id_name', unique: true })])
