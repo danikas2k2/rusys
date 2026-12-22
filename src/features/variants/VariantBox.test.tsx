@@ -48,6 +48,40 @@ describe('<VariantBox>', () => {
 
     const onClose = vi.fn();
 
+    it('creates a prefilled quantity without requiring a separate name', async () => {
+        const id = '000000000000000000000123';
+        const update = vi.fn().mockResolvedValue(id);
+        vi.mocked(useUpdateVariant).mockReturnValue(update);
+        render(
+            <MockApp state={state}>
+                <VariantBox opened group="Daržovės" lockGroup count={0.375} units="l" onClose={onClose} />
+            </MockApp>
+        );
+        const units = screen.getByRole('combobox', { name: 'Units' });
+        expect(units).toHaveValue('l');
+        await user.click(screen.getByRole('button', { name: 'Add' }));
+        expect(update).toHaveBeenCalledWith(
+            { group: 'Daržovės', variant: '0.375l', count: 0.375, units: 'l', suffix: '' },
+            null
+        );
+        expect(onClose).toHaveBeenCalledWith('Daržovės', '0.375l', id);
+    });
+
+    it('opens a prefilled name in create mode and resets it on the next opening', () => {
+        const dialog = (opened: boolean, defaultName: string) => (
+            <MockApp state={state}>
+                <VariantBox opened={opened} group="Daržovės" lockGroup defaultName={defaultName} onClose={onClose} />
+            </MockApp>
+        );
+        const { rerender } = render(dialog(false, ''));
+        rerender(dialog(true, 'Butelis'));
+        expect(screen.getByRole('textbox', { name: 'Variant name' })).toHaveValue('Butelis');
+        expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
+        rerender(dialog(false, ''));
+        rerender(dialog(true, ''));
+        expect(screen.getByRole('textbox', { name: 'Variant name' })).toHaveValue('');
+    });
+
     it('preserves the inline variant draft when its locked category is renamed', async () => {
         const groupId = '000000000000000000000001';
         const dialog = (group: string) => (

@@ -46,6 +46,7 @@ interface VariantBoxProps {
     groupId?: string;
     id?: string;
     lockGroup?: boolean;
+    defaultName?: string;
     variant?: string;
     suffix?: string;
     count?: number;
@@ -66,6 +67,7 @@ export function VariantBox({
     groupId: initialGroupId,
     id,
     lockGroup = false,
+    defaultName = '',
     variant: initialVariant = '',
     suffix: initialSuffix = '',
     count: initialCount,
@@ -99,7 +101,9 @@ export function VariantBox({
     const variants = useVariants();
 
     const initialUnitsResolved = initialUnits ?? DEFAULT_UNITS;
-    const initialName = resolveInitialName(initialVariant, initialCount, initialUnitsResolved);
+    const initialName = initialVariant
+        ? resolveInitialName(initialVariant, initialCount, initialUnitsResolved)
+        : defaultName;
     const [base, setBase] = useState(() =>
         variantEdit({ suffix: initialSuffix, count: initialCount, units: initialUnits })
     );
@@ -167,14 +171,12 @@ export function VariantBox({
         (lockGroup ? initialGroupId : undefined) ??
         JSON.stringify([initialGroup, initialVariant, initialSuffix, initialCount, initialUnits]);
     const resetDraft = useEffectEvent(() => {
-        const unitsResolved = initialUnits ?? DEFAULT_UNITS;
-        const nameValue = resolveInitialName(initialVariant, initialCount, unitsResolved);
         formRef.current.setValues({
             group: initialGroupKey,
-            name: nameValue,
+            name: initialName,
             suffix: initialSuffix,
             count: initialCount,
-            units: unitsResolved,
+            units: initialUnitsResolved,
         });
         formRef.current.resetTouched();
         formRef.current.resetDirty();
