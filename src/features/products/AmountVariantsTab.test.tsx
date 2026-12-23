@@ -634,10 +634,39 @@ describe('<AmountVariantsTab>', () => {
         expect(screen.queryByRole('button', { name: /^update$/i })).not.toBeInTheDocument();
     });
 
+    it('keeps the creation action last even when the search matches its label', () => {
+        renderTab();
+        const { filter } = vi.mocked(Select).mock.calls.at(-1)![0];
+        const variant = { value: 'm', label: 'New jar' };
+        const create = { value: '', label: 'New variant' };
+        const options = [variant, { value: 'd', label: 'Bottle' }, create];
+
+        expect(filter!({ options, search: 'new', limit: Infinity })).toStrictEqual([variant, create]);
+        expect(filter!({ options, search: 'missing', limit: Infinity })).toStrictEqual([create]);
+    });
+
     it('"New variant" option is present in the dropdown', () => {
         renderTab();
 
         expect(screen.getByRole('option', { name: /new variant/i })).toBeInTheDocument();
+    });
+
+    it.each([
+        [' Butelis 2 ', { defaultName: 'Butelis 2' }],
+        ['0,75 L', { count: 0.75, units: 'l' }],
+        ['1.5kg', { count: 1.5, units: 'kg' }],
+        ['500ml', { count: 0.5, units: 'l' }],
+        ['250 g', { count: 0.25, units: 'kg' }],
+        ['1500 G', { count: 1.5, units: 'kg' }],
+        ['8 vnt.', { count: 8, units: 'vnt' }],
+        ['12', { count: 12, units: undefined }],
+        ['3 lapai', { count: 3, units: undefined }],
+        ['9'.repeat(310), { defaultName: '9'.repeat(310) }],
+    ] as const)('prefills the new variant from "%s"', async (search, draft) => {
+        renderTab();
+        act(() => vi.mocked(Select).mock.calls.at(-1)![0].onSearchChange!(search));
+        await user.selectOptions(screen.getByRole('combobox'), screen.getByRole('option', { name: /new variant/i }));
+        expect(VariantBox).toHaveBeenLastCalledWith(expect.objectContaining({ opened: true, ...draft }), undefined);
     });
 
     it('selecting "New variant" opens VariantBox with group pre-filled', async () => {
@@ -653,19 +682,24 @@ describe('<AmountVariantsTab>', () => {
 
     it('after creating a variant, it appears in the list and is expanded', async () => {
         renderTab();
+        act(() => vi.mocked(Select).mock.calls.at(-1)![0].onSearchChange!('x'));
 
         await user.selectOptions(screen.getByRole('combobox'), screen.getByRole('option', { name: /new variant/i }));
         await user.click(screen.getByRole('button', { name: 'Create variant x' }));
+        expect(vi.mocked(Select).mock.calls.at(-1)![0].searchValue).toBe('');
 
         expect(screen.getByRole('button', { name: /\bx\b/ })).toHaveAttribute('aria-expanded', 'true');
     });
 
     it('cancelling VariantBox without a variant does not change the list', async () => {
         renderTab();
+        act(() => vi.mocked(Select).mock.calls.at(-1)![0].onSearchChange!('draft'));
 
         await user.selectOptions(screen.getByRole('combobox'), screen.getByRole('option', { name: /new variant/i }));
+        act(() => vi.mocked(Select).mock.calls.at(-1)![0].onSearchChange!(''));
         await user.click(screen.getByRole('button', { name: 'Cancel add' }));
 
+        expect(vi.mocked(Select).mock.calls.at(-1)![0].searchValue).toBe('draft');
         expect(screen.queryByRole('button', { name: /\bm\b/ })).not.toBeInTheDocument();
     });
 

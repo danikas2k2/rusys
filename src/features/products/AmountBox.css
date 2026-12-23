@@ -186,7 +186,7 @@
     }
 }
 
-.ui-Select-option:has([data-separator="true"]) {
+.ui-Select-option + .ui-Select-option:has([data-separator="true"]) {
     border-top: 1px solid var(--mantine-color-default-border);
     border-radius: 0;
     margin-top: 0.25rem;

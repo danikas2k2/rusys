@@ -61,7 +61,7 @@ import { useLabels } from '~/lib/hooks/useLabels';
 import { trackFaroEvent } from '~/lib/observability/faro';
 import { getErrorMessage } from '~/lib/utils/errors';
 import { prefersReducedMotion } from '~/lib/utils/motion';
-import { SchemaError, type ProductAmounts, type VariantAmount } from '~/schema';
+import { SchemaError, variantUnits, type ProductAmounts, type VariantAmount } from '~/schema';
 import { useProducts } from '~/store/products';
 import { useGroupVariantComparator, useGroupVariantNames, useGroupVariants } from '~/store/variants';
 
@@ -69,6 +69,25 @@ import './AmountVariantsTab.css';
 
 const ZERO_DELTA: VariantDelta = { updated: 0, consumed: 0, recycled: 0 };
 const VARIANT_ID_PREFIX = ':id:';
+
+function newVariantDraft(search: string) {
+    const text = search.trim();
+    const amount = /^\d+(?:[.,]\d+)?/.exec(text);
+    if (!amount) {
+        return { defaultName: text };
+    }
+
+    const count = Number(amount[0].replace(',', '.'));
+    if (!Number.isFinite(count)) {
+        return { defaultName: text };
+    }
+
+    const unit = text.slice(amount[0].length).trim().toLowerCase().split(/[.\s]/)[0];
+    if (unit === 'ml' || unit === 'g') {
+        return { count: count / 1000, units: unit === 'ml' ? 'l' : 'kg' } as const;
+    }
+    return { count, units: variantUnits.options.find((value) => value === unit) };
+}
 
 function variantKey({ variant, variantId }: Pick<VariantAmount, 'variant' | 'variantId'>): string {
     return variantId ? `${VARIANT_ID_PREFIX}${variantId}` : variant;
@@ -318,30 +337,33 @@ export function AmountVariantsTab({
         };
     }, [expandedKey, scrollContainerRef]);
 
-    const [addingVariant, setAddingVariant] = useState(false);
-    const handleAddVariantOpen = useCallback(() => setAddingVariant(true), []);
+    const [variantSearch, setVariantSearch] = useState('');
+    const [variantDraft, setVariantDraft] = useState<ReturnType<typeof newVariantDraft> | null>(null);
+    const handleAddVariantOpen = useCallback(() => setVariantDraft(newVariantDraft(variantSearch)), [variantSearch]);
     const handleAddVariantClose = useCallback(
         (_newGroup?: string, newVariant?: string, variantId?: string) => {
-            setAddingVariant(false);
+            setVariantDraft(null);
             if (newVariant) {
+                setVariantSearch('');
                 const key = variantKey({ variant: newVariant, variantId: variantId ?? idsByLabel.get(newVariant) });
                 setExtraKeys((prev) => [...prev, key]);
                 setExpandedKey(key);
             }
         },
-        [idsByLabel, setExpandedKey]
+        [idsByLabel, setExpandedKey, setVariantSearch]
     );
-    const handleAddVariantAfterClose = useCallback(() => setAddingVariant(false), []);
+    const handleAddVariantAfterClose = useCallback(() => setVariantDraft(null), []);
 
     const handleSelectVariant = useCallback(
         (variant: string | null) => {
             if (!variant) {
                 return;
             }
+            setVariantSearch('');
             setExtraKeys((prev) => [...prev, variant]);
             setExpandedKey(variant);
         },
-        [setExpandedKey]
+        [setExpandedKey, setVariantSearch]
     );
 
     // When nothing is entered yet and there's only one variant to pick from, there's no real
@@ -859,6 +881,21 @@ export function AmountVariantsTab({
                     ) : (
                         <Select
                             placeholder={_('Select variant')}
+                            searchValue={variantSearch}
+                            onSearchChange={(search) => {
+                                // Moving focus to the creation dialog clears Mantine's search on blur.
+                                if (!variantDraft) {
+                                    setVariantSearch(search);
+                                }
+                            }}
+                            filter={({ options, search }) => {
+                                const query = search.trim().toLowerCase();
+                                return options.filter(
+                                    (option) =>
+                                        'value' in option &&
+                                        (option.value === '' || option.label.toLowerCase().includes(query))
+                                );
+                            }}
                             data={[
                                 ...unusedVariants.map((key) => ({ value: key, label: resolveVariant(key).variant })),
                                 { value: '', label: _('New variant') },
@@ -880,7 +917,9 @@ export function AmountVariantsTab({
                                     </Group>
                                 )
                             }
-                            withScrollArea={false}
+                            searchable
+                            maxDropdownHeight="75dvh"
+                            comboboxProps={{ position: 'top', middlewares: { flip: false } }}
                             size="sm"
                             clearable={false}
                         />
@@ -890,7 +929,8 @@ export function AmountVariantsTab({
             </Stack>
 
             <VariantBox
-                opened={addingVariant}
+                opened={variantDraft !== null}
+                {...variantDraft}
                 group={group}
                 groupId={activeProduct?.groupId}
                 lockGroup
