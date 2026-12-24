@@ -17,11 +17,11 @@ overrides:
   braces: ^3.0.3
   deepmerge-ts: ^8.0.3
   diff: ^9.0.0
-  glob: ^15.0.9
-  ip-address: ^10.7.7
+  glob: ^15.0.10
+  ip-address: ^10.7.8
   jsdom: ^31.3.0
   micromatch: ^4.0.8
-  minimatch: ^11.0.19
+  minimatch: ^11.0.22
   nth-check: ^3.0.1
   parse5: ^8.1.1
   postcss: ^8.5.35
