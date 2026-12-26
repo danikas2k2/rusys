@@ -16,18 +16,18 @@ overrides:
   "@opentelemetry/api": 1.10.0
   braces: ^3.0.3
   deepmerge-ts: ^8.0.3
-  diff: ^9.0.0
-  glob: ^15.0.10
+  diff: ^10.0.1
+  glob: ^15.0.12
   ip-address: ^10.7.8
   jsdom: ^31.3.0
   micromatch: ^4.0.8
-  minimatch: ^11.0.22
+  minimatch: ^11.0.23
   nth-check: ^3.0.1
   parse5: ^8.1.1
   postcss: ^8.5.35
   qs: ^6.17.2
   sane: ^5.0.1
-  stylelint: ^18.2.0
+  stylelint: ^18.3.0
   test-exclude: ^8.0.0
   tmp: ^0.2.7
   tough-cookie: ^6.1.1
