@@ -1,12 +1,14 @@
+import { ObjectId } from 'mongodb';
 import { cookies } from 'next/headers';
 
 import { isDevMode } from '~/common/utils/dev';
 import { createSession, deleteSession, getSessionProfile, requireSession } from '~/server/auth/session';
-import { db } from '~/server/db';
+import { withinCatalogMutation } from '~/server/data/catalogChanges';
+import { db, withinTransaction } from '~/server/db';
 
 vi.mock(import('next/headers'), () => ({ cookies: vi.fn() }));
 vi.mock(import('~/common/utils/dev'), () => ({ isDevMode: vi.fn() }));
-vi.mock(import('~/server/db'), () => ({ db: vi.fn() }));
+vi.mock(import('~/server/db'), () => ({ db: vi.fn(), withinTransaction: vi.fn() }));
 
 describe('server session', () => {
     const get = vi.fn();
@@ -42,6 +44,29 @@ describe('server session', () => {
             })
         );
         expect(insertOne.mock.calls[0][0].tokenHash).not.toBe(token);
+    });
+
+    it('records the originating session only on committed changes and keeps it off the profile', async () => {
+        const _id = new ObjectId();
+        get.mockReturnValue({ value: 'a'.repeat(64) });
+        findOne.mockResolvedValue({ _id, profile: { email: 'user@example.com', name: 'Daiva' } });
+        vi.mocked(withinTransaction).mockImplementation((run) => run({} as never));
+        const profile = await requireSession();
+        expect(profile).toStrictEqual({ email: 'user@example.com', name: 'Daiva' });
+        await withinCatalogMutation(profile, { kind: 'catalog-updated' }, async () => false);
+        expect(insertOne).not.toHaveBeenCalled();
+        await withinCatalogMutation(
+            profile,
+            () => ({ kind: 'catalog-updated' }),
+            async () => true
+        );
+        await withinCatalogMutation(profile, { kind: 'catalog-imported' }, async () => true);
+        expect(insertOne).toHaveBeenCalledTimes(2);
+        expect(insertOne.mock.calls[0][0]).toMatchObject({
+            originSessionId: _id.toHexString(),
+            actor: { name: 'Daiva' },
+            detail: { kind: 'catalog-updated' },
+        });
     });
 
     it('rejects requests without a session cookie', async () => {

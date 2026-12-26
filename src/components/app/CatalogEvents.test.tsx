@@ -44,6 +44,23 @@ describe('<CatalogEvents>', () => {
         expect(getProductsAction).not.toHaveBeenCalled();
     });
 
+    it('refreshes silently for edits from this session', async () => {
+        vi.useFakeTimers();
+        const events = new EventTarget();
+        function makeEventSource() {
+            return Object.assign(events, { close: vi.fn() });
+        }
+        vi.stubGlobal('EventSource', makeEventSource);
+        vi.mocked(getProductsAction).mockResolvedValue(catalog);
+        const { client } = mountCatalog();
+        await act(async () => {
+            events.dispatchEvent(new MessageEvent('catalog-refresh', { data: '{}' }));
+            await vi.advanceTimersByTimeAsync(100);
+        });
+        expect(client.getQueryData(CATALOG_KEYS.groups)).toStrictEqual(catalog.groups);
+        expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    });
+
     it('refreshes the cache and announces a change attributed to its actor', async () => {
         vi.useFakeTimers();
         const events = new EventTarget();

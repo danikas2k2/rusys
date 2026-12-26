@@ -1,5 +1,6 @@
 import { GET } from '~/app/api/catalog/events/route';
 import { getSessionReader } from '~/server/auth/session';
+import { sessionIds } from '~/server/auth/sessionIds';
 import { db } from '~/server/db';
 
 vi.mock(import('~/server/auth/session'), () => ({ getSessionReader: vi.fn() }));
@@ -39,6 +40,33 @@ describe('gET /api/catalog/events', () => {
         expect(response.status).toBe(204);
         expect(watch).not.toHaveBeenCalled();
         expect(response.headers.get('Cache-Control')).toBe('no-store');
+    });
+
+    it.each([
+        ['phone', 'catalog-refresh', '{}'],
+        ['desktop', 'catalog-change', '{"actor":{"name":"Daiva"},"detail":{"kind":"catalog-updated"}}'],
+    ])('delivers a phone edit to the same user on %s', async (device, event, data) => {
+        const profile = { sub: 'allowed-user', name: 'Daiva' };
+        sessionIds.set(profile, device);
+        readSession.mockResolvedValueOnce(profile);
+        const streamCursor = cursor();
+        streamCursor.tryNext.mockResolvedValueOnce({
+            operationType: 'insert',
+            _id: { _data: token },
+            fullDocument: {
+                originSessionId: 'phone',
+                actor: { name: 'Daiva' },
+                detail: { kind: 'catalog-updated' },
+            },
+        });
+        watch.mockReturnValueOnce(streamCursor);
+        const response = await GET(new Request('http://localhost/api/catalog/events'));
+        const reader = response.body!.getReader();
+        await reader.read();
+        const frame = decoder.decode((await reader.read()).value);
+        await reader.cancel();
+        expect(frame.split('event: catalog-')).toHaveLength(2);
+        expect(frame).toContain(`id: ${token}\nevent: ${event}\ndata: ${data}\n\n`);
     });
 
     it('streams a committed change with its public actor and a resumable ID', async () => {

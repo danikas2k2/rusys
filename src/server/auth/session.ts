@@ -4,6 +4,7 @@ import { cookies } from 'next/headers';
 
 import { isDevMode } from '~/common/utils/dev';
 import { SchemaError } from '~/schema';
+import { sessionIds } from '~/server/auth/sessionIds';
 import { db } from '~/server/db';
 import { DEV_MODE_PROFILE, type Profile } from '~/store/profile';
 
@@ -48,7 +49,11 @@ async function readSession(tokenHash: string): Promise<Profile | undefined> {
     )
         .collection<{ tokenHash: string; profile: Profile; expiresAt: Date }>('sessions')
         .findOne({ tokenHash, expiresAt: { $gt: new Date() } });
-    return session?.profile.email && isAllowedEmail(session.profile.email) ? session.profile : undefined;
+    if (!session?.profile.email || !isAllowedEmail(session.profile.email)) {
+        return undefined;
+    }
+    sessionIds.set(session.profile, session._id.toHexString());
+    return session.profile;
 }
 
 export async function requireSession(): Promise<Profile> {

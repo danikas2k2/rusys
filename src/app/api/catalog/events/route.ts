@@ -1,6 +1,6 @@
-import type { CatalogChange } from '~/common/catalogChanges';
 import { getSessionReader } from '~/server/auth/session';
-import { CATALOG_CHANGES_COLLECTION } from '~/server/data/catalogChanges';
+import { sessionIds } from '~/server/auth/sessionIds';
+import { CATALOG_CHANGES_COLLECTION, type StoredCatalogChange } from '~/server/data/catalogChanges';
 import { db } from '~/server/db';
 import { logEvent } from '~/server/logging';
 
@@ -25,12 +25,14 @@ function eventId(token: unknown): string | undefined {
 
 export async function GET(request: Request): Promise<Response> {
     const readSession = await getSessionReader();
-    if (!(await readSession())) {
+    const profile = await readSession();
+    if (!profile) {
         // A 204 tells EventSource to stop reconnecting when a session has expired.
         return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
 
-    const collection = (await db()).collection<CatalogChange>(CATALOG_CHANGES_COLLECTION);
+    const sessionId = sessionIds.get(profile);
+    const collection = (await db()).collection<StoredCatalogChange>(CATALOG_CHANGES_COLLECTION);
     if (connections >= maxConnections) {
         return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '15' } });
     }
@@ -127,10 +129,13 @@ export async function GET(request: Request): Promise<Response> {
                     frame = `id: ${checkpoint ?? ''}\nevent: ready\ndata: {"refresh":${!resumeId}}\n\n`;
                 }
                 if (change?.operationType === 'insert') {
-                    const { actor, detail } = change.fullDocument;
+                    const { actor, detail, originSessionId } = change.fullDocument;
                     const token = eventId(change._id);
                     const id = token ? `id: ${token}\n` : '';
-                    frame += `${id}event: catalog-change\ndata: ${JSON.stringify({ actor, detail })}\n\n`;
+                    frame +=
+                        sessionId && sessionId === originSessionId
+                            ? `${id}event: catalog-refresh\ndata: {}\n\n`
+                            : `${id}event: catalog-change\ndata: ${JSON.stringify({ actor, detail })}\n\n`;
                 }
                 controller.enqueue(encoder.encode(frame || ': heartbeat\n\n'));
             } catch {

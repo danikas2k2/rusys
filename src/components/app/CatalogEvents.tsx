@@ -151,6 +151,7 @@ export function CatalogEvents() {
                 }
             });
             source.addEventListener('catalog-change', onChange);
+            source.addEventListener('catalog-refresh', scheduleRefresh);
             source.addEventListener('error', () => {
                 if (source.readyState === EventSource.CLOSED) {
                     reconnectTimer = setTimeout(reconnect, 15_000);
