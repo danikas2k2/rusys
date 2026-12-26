@@ -1,13 +1,24 @@
 import { renderFixtureApp } from '@tests/browser/app';
 import { layoutCleanup } from '@tests/browser/layout';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 import { page } from 'vitest/browser';
 
 describe('mobile amount variants', { tags: ['component'] }, () => {
     layoutCleanup();
 
-    test('opens above the footer and filters a long list by typed text', async () => {
+    test('opens above the footer and filters a long list by typed text', async ({ onTestFinished }) => {
+        const viewport = Object.assign(new EventTarget(), {
+            height: window.innerHeight,
+            width: window.innerWidth,
+            offsetTop: 0,
+            offsetLeft: 0,
+            scale: 1,
+        });
+        vi.stubGlobal('visualViewport', viewport);
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+        });
         await renderFixtureApp('/', 'consumed-recycled', (data) => ({
             ...data,
             variants: [
@@ -28,6 +39,14 @@ describe('mobile amount variants', { tags: ['component'] }, () => {
         expect(Math.abs(bounds.height - window.innerHeight * 0.75)).toBeLessThan(1);
         expect(bounds.top).toBeGreaterThanOrEqual(0);
         expect(bounds.bottom).toBeLessThanOrEqual(input.element().getBoundingClientRect().top);
+
+        viewport.height = 360;
+        viewport.dispatchEvent(new Event('resize'));
+        await expect.poll(() => input.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(viewport.height);
+        await expect.poll(() => list.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+        const resized = list.element().getBoundingClientRect();
+        expect(resized.height).toBeGreaterThan(80);
+        expect(resized.bottom).toBeLessThanOrEqual(input.element().getBoundingClientRect().top);
 
         await input.fill('butelis 17');
         await expect.element(list.getByRole('option', { name: /Butelis 17/ })).toBeVisible();

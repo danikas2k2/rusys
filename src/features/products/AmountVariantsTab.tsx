@@ -918,7 +918,8 @@ export function AmountVariantsTab({
                                 )
                             }
                             searchable
-                            maxDropdownHeight="75dvh"
+                            floatingHeight="viewport"
+                            scrollAreaProps={{ mah: 'min(75dvh, var(--combobox-floating-options-max-height))' }}
                             comboboxProps={{ position: 'top', middlewares: { flip: false } }}
                             size="sm"
                             clearable={false}
