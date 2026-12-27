@@ -1,0 +1,18 @@
+name: rusys-visual
+services:
+  browser:
+    platform: linux/arm64
+    build:
+      context: ..
+      dockerfile: docker/visual.Dockerfile
+    init: true
+    shm_size: 1gb
+    environment:
+      CI: "true"
+    volumes:
+      - ../src:/app/src
+      - ../public:/app/public:ro
+      - ../vitest.visual.config.mts:/app/vitest.visual.config.mts:ro
+      - ../tsconfig.json:/app/tsconfig.json:ro
+      - ../postcss.config.mjs:/app/postcss.config.mjs:ro
+      - ../test-results:/app/test-results

@@ -52,6 +52,10 @@ Never mark existing data as current: use the historical migration tooling to upg
 | `pnpm check:all`     | Run lint, coverage, browser, E2E, and axe checks |
 | `pnpm assets`        | Generate and optimize PWA assets                 |
 
+Start Docker with Compose for `pnpm test:browser`, `pnpm test:visual`, and `pnpm test:visual:update`. The first run
+builds the Linux ARM64 image used by CI. Docker caches the dependencies separately from local `node_modules`. Review the
+updated `*-linux.png` files before committing them. The standalone `pnpm test:layout` command uses local browsers.
+
 Production builds need access to Google Fonts. Next.js self-hosts the resulting Noto font assets.
 
 ```sh

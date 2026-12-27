@@ -42,11 +42,15 @@ describe('mobile amount variants', { tags: ['component'] }, () => {
 
         viewport.height = 360;
         viewport.dispatchEvent(new Event('resize'));
-        await expect.poll(() => input.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(viewport.height);
-        await expect.poll(() => list.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
-        const resized = list.element().getBoundingClientRect();
-        expect(resized.height).toBeGreaterThan(80);
-        expect(resized.bottom).toBeLessThanOrEqual(input.element().getBoundingClientRect().top);
+        // The modal and its floating list can reposition in different frames.
+        await vi.waitFor(() => {
+            const field = input.element().getBoundingClientRect();
+            const resized = list.element().getBoundingClientRect();
+            expect(field.bottom).toBeLessThanOrEqual(viewport.height);
+            expect(resized.top).toBeGreaterThanOrEqual(0);
+            expect(resized.height).toBeGreaterThan(80);
+            expect(resized.bottom).toBeLessThanOrEqual(field.top);
+        });
 
         await input.fill('butelis 17');
         await expect.element(list.getByRole('option', { name: /Butelis 17/ })).toBeVisible();

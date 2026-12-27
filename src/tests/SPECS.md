@@ -68,5 +68,7 @@ projects in light and dark themes. References live under the corresponding `__sc
 emulate reduced motion and disable CSS animations and transitions before capture; a test that captures a transition must
 explicitly enable and time it. Review changed images visually before accepting them.
 
-Generate and compare references in the macOS 27 arm64 environment used by CI's `xcode-27` job, because browser images
-can differ between operating systems. The CI visual jobs run Chromium and WebKit projects.
+Use `pnpm test:visual:update` to generate references and `pnpm test:visual` to compare them. Both commands and
+`pnpm test:browser` use the same Linux ARM64 Playwright container as the Chromium and WebKit CI jobs. Start Docker with
+Compose available before running them. Direct Vitest runs on macOS produce incompatible platform-specific images. Keep
+the image version and digest in `docker/visual.Dockerfile` aligned with Playwright when upgrading dependencies.

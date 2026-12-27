@@ -186,7 +186,7 @@ jobs:
           retention-days: 7
 
   visual:
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04-arm
     name: Vitest visual snapshots (${{ matrix.browser }})
     concurrency:
       group: ci-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}-browser-visual-${{ matrix.browser }}
@@ -209,23 +209,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v5
-
-      - name: Setup Node
-        uses: actions/setup-node@v5
-        with:
-          node-version: 26
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install ${{ matrix.browser }}
-        run: pnpm exec playwright install ${{ matrix.browser }}
-
       - name: Compare Vitest visual snapshots
-        run: pnpm test:visual --project='*${{ matrix.browser }}*'
+        run: docker compose -f docker/visual.yml run --build --rm browser --exclude='**/layout/**' --project='*${{ matrix.browser }}*'
 
       - name: Upload Vitest visual diffs
         if: failure()
